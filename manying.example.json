@@ -1,0 +1,7 @@
+{
+  "comfy_data": "E:/path/to/MYStudio-data/comfyui",
+  "models": "E:/path/to/Models/ComfyUI/models",
+  "voice_base": "D:/path/to/memory-suite-v2",
+  "mystudio_projects": "E:/path/to/MYStudio-projects",
+  "motion_lora": "E:/path/to/Models/ComfyUI/models/loras/Motion_Repair_V2.safetensors"
+}
