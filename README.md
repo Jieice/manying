@@ -4,6 +4,16 @@
 
 [安装与配置](docs/guide.md) · [先试一镜](docs/guide.md#先做一个单镜预演) · [版本对比](docs/guide.md#对比两个版本)
 
+## 实际生成样片
+
+点击封面或片名，进入放映室观看完整短片。
+
+| [听雨](https://jieice.github.io/manying/#rain) · 国漫悬疑 | [归航](https://jieice.github.io/manying/#signal) · 手绘夜景 |
+| :---: | :---: |
+| [![播放《听雨》](docs/images/play-rain.jpg)](https://jieice.github.io/manying/#rain) | [![播放《归航》](docs/images/play-signal.jpg)](https://jieice.github.io/manying/#signal) |
+| **[落叶](https://jieice.github.io/manying/#leaves) · 动作快剪** | **[你的新帽子](https://jieice.github.io/manying/#hat) · 日常对白** |
+| [![播放《落叶》](docs/images/play-leaves.jpg)](https://jieice.github.io/manying/#leaves) | [![播放《你的新帽子》](docs/images/play-hat.jpg)](https://jieice.github.io/manying/#hat) |
+
 ## 三行剧情，三个镜头
 
 > 【远景】@阿澄 站在海边的站台上，风吹起红围巾。
@@ -14,7 +24,7 @@
 
 ![在写剧情窗口绑定阿澄，右侧预览分镜和台词](docs/images/writer.png)
 
-## 看看转身的那一帧
+## 看片界面与版本对比
 
 点时间线跳到第二镜，左右对照预演和成片。想改某个动作，回到「编辑分镜」勾选单镜重做。
 

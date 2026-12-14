@@ -22,6 +22,7 @@
 !/docs/manying.example.json
 !/docs/images/
 !/docs/images/*.png
+!/docs/images/play-*.jpg
 
 # 本地作品、素材、验收和运行记录不进入仓库。
 /作品/
