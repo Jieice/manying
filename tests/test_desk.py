@@ -11,8 +11,8 @@ from unittest.mock import patch
 
 from PIL import Image
 
-import config
 import desk
+import config
 import edit
 import render
 import story_writer
@@ -128,6 +128,39 @@ class DeskTest(unittest.TestCase):
             self.hit('恢复上次分镜')
         self.assertEqual(desk.read(file)['shots'], [first, second])
         self.assertIn('seed', desk.read(job / '上次分镜.json')['shots'][1])
+
+    def test_screening(self):
+        job = studio.project('三镜看片')
+        shot = dict(frame='海边', line='', action='回头', voice='无台词', in_frame=2, frames=36)
+        plan = dict(title='</title><script>bad()</script>', shots=[shot, dict(shot, frames=48)])
+        desk.save(job/'分镜.json', plan)
+        self.app.load_job(job)
+        html = job/'看片.html'
+        def screen():
+            with patch.object(os, 'startfile') as opened:
+                self.hit('分镜看片页')
+                opened.assert_called_once_with(str(html))
+            return html.read_text('utf-8')
+        page = screen()
+        self.assertNotIn('<script>bad()', page)
+        self.assertIn('data-start="36"', page)
+        self.assertIn('00:01.12', page)
+        self.assertNotIn('<option ', page)
+        cuts = [dict(shot='01', start_frame=0, source_frame=2, frames=36),
+                dict(shot='02', start_frame=36, source_frame=2, frames=48)]
+        for name in ('预演', '成片'):
+            desk.save(job/(name+'时间线.json'), cuts)
+            (job/(name+'.mp4')).write_bytes(b'video')
+        self.assertEqual(screen().count('<option '), 2)
+        cuts[1]['source_frame'] = 3
+        desk.save(job/'成片时间线.json', cuts)
+        (job/'成片.mp4').touch()
+        page = screen()
+        self.assertEqual(page.count('<option '), 1)
+        self.assertIn('href="成片.mp4"', page)
+        self.assertIn('缺少匹配的时间线', page)
+        desk.save(job/'预演时间线.json', 'broken')
+        self.assertNotIn('<option ', screen())
 
     def test_workflow(self):
         app = self.app

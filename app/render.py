@@ -76,7 +76,7 @@ def picture(plan,shot,num,reference,second=False):
         desc=f'16:9 横幅电影画面，{LOOKS[look][0]}。{style}。{shot["frame"]} 单一完整画幅，无文字，无字幕，无水印，无边框。'
     # 参考图编辑、双人合成和续镜依赖 Qwen，MOSS 仅接管无参考的独立构图。
     if shot.get('image_model')=='moss10' and not (reference or second or shot.get('still_mode')):
-        graph=read(ROOT/'moss-turbo.api.json')
+        graph=read(ROOT/'app/workflows/moss-turbo.api.json')
         graph['5']['inputs']['text']=desc
         graph['7']['inputs'].update(width=960,height=544)
         graph['8']['inputs']['noise_seed']=int(shot.get('image_seed',31057+num))
@@ -134,7 +134,7 @@ def picture(plan,shot,num,reference,second=False):
 
 
 def video(shot,num,reference):
-    g=read(ROOT/'pi-h3.json')
+    g=read(ROOT/'app/workflows/pi-h3.json')
     speech=shot.get('voice')=='对白'
     steps=4 if speech else 2
     g['8']['inputs']['steps']=g['53']['inputs']['steps']=steps

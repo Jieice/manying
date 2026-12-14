@@ -4,7 +4,7 @@ import os
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 LOCAL = ROOT / 'manying.local.json'
 ENV = dict(comfy_data='MANYING_COMFY_DATA', models='MANYING_MODELS',
            voice_base='MANYING_VOICE_BASE', mystudio_projects='MANYING_PROJECTS',

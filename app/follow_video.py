@@ -16,7 +16,7 @@ from edit import run, FF, PROBE
 from render import submit
 
 OUT=ROOT/'作品/视频跟随'
-PRESETS=read(ROOT/'follow_prompts.json')
+PRESETS=read(ROOT/'app/workflows/follow_prompts.json')
 DURATION='5.166667'
 
 
@@ -45,7 +45,7 @@ def light_prompt(prompt,light):
 
 
 def graph(prompt,seed):
-    g=read(ROOT/'follow.api.json')
+    g=read(ROOT/'app/workflows/follow.api.json')
     if not prompt.strip():raise ValueError('请填写提示词。')
     if not 0<=seed<2**64:raise ValueError('请填写有效的非负种子。')
     g['16']['inputs']['prompt']=prompt

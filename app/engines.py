@@ -3,7 +3,7 @@ from pathlib import Path
 from urllib import request, error
 import psutil
 from threading import Event
-from config import COMFY_DATA, ACTIVE, STRATA, PROFILE, additional_maps, model_map
+from config import ROOT, COMFY_DATA, ACTIVE, STRATA, PROFILE, additional_maps, model_map
 
 STOP=Event()
 
@@ -12,7 +12,6 @@ def checkpoint():
     if STOP.is_set():
         raise InterruptedError("已停止，已完成的素材将保留。")
 
-ROOT = Path(__file__).resolve().parent
 DATA = COMFY_DATA
 COMFY = DATA/'ComfyUI'
 ST = STRATA

@@ -104,8 +104,8 @@ def inspect_setup(settings):
                 raise ValueError
         except (ValueError, OSError):
             result['自动拆镜与导演'].append('请选择包含 args 列表的 Strata 配置。')
-    workflow('独立首帧 MOSS', lambda: read(config.ROOT / 'moss-turbo.api.json'))
-    workflow('视频跟随', lambda: read(config.ROOT / 'follow.api.json'))
+    workflow('独立首帧 MOSS', lambda: read(config.ROOT / 'app/workflows/moss-turbo.api.json'))
+    workflow('视频跟随', lambda: read(config.ROOT / 'app/workflows/follow.api.json'))
     check('动作修复', [settings['motion_lora']])
     from actors import voice_files
     check('角色外配', voice_files(settings['voice_base']))

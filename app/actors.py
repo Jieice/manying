@@ -78,7 +78,7 @@ def prepare(job,plan,note=print):
         save(log/'本次.json',todo); note(f'GPT-SoVITS 本地配音，共 {len(todo)} 句')
         env=dict(os.environ,MANYING_VOICE_BASE=str(BASE),PYTHONUTF8='1',PYTHONUNBUFFERED='1',HF_HUB_OFFLINE='1',TRANSFORMERS_OFFLINE='1',HF_HUB_DISABLE_TELEMETRY='1',DO_NOT_TRACK='1')
         with (log/'配音.log').open('ab') as stream:
-            p=sp.Popen([EXEC,'-X','utf8',ROOT/'actors.py','--run',log/'本次.json'],env=env,cwd=VENDOR,stdin=sp.DEVNULL,stdout=stream,stderr=sp.STDOUT,creationflags=HIDE)
+            p=sp.Popen([EXEC,'-X','utf8',Path(__file__).resolve(),'--run',log/'本次.json'],env=env,cwd=VENDOR,stdin=sp.DEVNULL,stdout=stream,stderr=sp.STDOUT,creationflags=HIDE)
             try:
                 while p.poll() is None:
                     checkpoint();time.sleep(.35)

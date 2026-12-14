@@ -29,7 +29,7 @@ def synthesis(job,num,line):
     if not wav.is_file() or not txt.is_file() or txt.read_text('utf-8')!=line:
         temp=folder/(num+'.new.wav')
         save(folder/'朗读.txt',line)
-        run([PS,'-NonInteractive','-NoProfile','-WindowStyle','Hidden','-File',ROOT/'voice.ps1',folder/'朗读.txt',temp],job)
+        run([PS,'-NonInteractive','-NoProfile','-WindowStyle','Hidden','-File',ROOT/'app/voice.ps1',folder/'朗读.txt',temp],job)
         temp.replace(wav)
         save(txt,line)
     return wav

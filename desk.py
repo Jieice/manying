@@ -1,3 +1,7 @@
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / 'app'))
 import config
 from setup_desk import Setup, check_python, inspect_async
 if __name__=='__main__':check_python()
@@ -12,7 +16,6 @@ import traceback
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 from tkinter.scrolledtext import ScrolledText
-from pathlib import Path
 from PIL import Image, ImageTk
 from engines import ROOT, STOP, read, save, check_plan
 from actors import voice_files,LIB,STILLS,SPEECH,assets,TYPES,SYSTEM,QUIET
@@ -231,7 +234,7 @@ class Desk:
         win=tk.Toplevel(self.root);win.title('漫影使用说明')
         body=ScrolledText(win,wrap='char',padx=16,pady=10)
         body.pack(fill='both',expand=True)
-        body.insert('1.0',(ROOT/'README.md').read_text('utf-8-sig'));body.config(state='disabled')
+        body.insert('1.0',(ROOT/'docs/guide.md').read_text('utf-8-sig'));body.config(state='disabled')
 
     def on_input(self,event):
         if not self.text.edit_modified():return
@@ -350,6 +353,13 @@ class Desk:
 
     def open(self,file):
         path=self.job/file if self.job else JOBS
+        if file=='看片.html' and self.job and not self.busy and (self.job/'分镜.json').is_file():
+            from gallery import gallery
+            from studio import single_job
+            try:
+                with single_job():gallery(self.job)
+            except (RuntimeError, OSError, ValueError, KeyError) as exc:
+                self.say(f'看片页未刷新，{exc}');return
         if (file and not self.job) or not path.exists():
             self.say('还没有这个文件，请完成相应制作步骤。');return
         os.startfile(str(path))
