@@ -1,0 +1,7 @@
+Pillow
+psutil
+numpy
+av
+requests
+safetensors
+PyYAML

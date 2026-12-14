@@ -83,7 +83,7 @@ class Daily:
         self.mode=ttk.Combobox(body,values=list(MODES),state='readonly',width=31);self.mode.current(0);self.mode.grid(row=1,column=1,sticky='w')
         self.motion=tk.BooleanVar(d,value=False)
         ttk.Checkbutton(body,text='动作连贯修复 LoRA',variable=self.motion).grid(row=1,column=2,sticky='w')
-        ttk.Button(body,text='填入小橘示例',command=self.sample).grid(row=1,column=3)
+        if SAMPLE.is_file():ttk.Button(body,text='填入小橘示例',command=self.sample).grid(row=1,column=3)
         self.library=assets(STILLS,'png');self.picks=[];self.thumbs=[];self.paths=['','']
         for i,name in enumerate(['主图或甲','乙的单独图']):
             label(i+2,name);pick=ttk.Combobox(body,state='readonly',values=['未选择']+list(self.library),width=31);pick.current(0);pick.grid(row=i+2,column=1,sticky='w')

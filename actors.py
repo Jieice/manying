@@ -8,8 +8,22 @@ STILLS=LIB/'基准图'
 SPEECH=LIB/'音色'
 BASE=VOICE_BASE
 VENDOR=BASE/'vendor/GPT-SoVITS'
-EXEC=BASE/'characters/yi/.venv-sovits/Scripts/python.exe'
 WEIGHTS=VENDOR/'GPT_SoVITS/pretrained_models'
+
+
+def voice_files(base):
+    vendor=base/'vendor/GPT-SoVITS/GPT_SoVITS'
+    models=vendor/'pretrained_models'
+    weights=models/'gsv-v2final-pretrained'
+    encoders=[]
+    for name in ('chinese-roberta-wwm-ext-large','chinese-hubert-base'):
+        folder=models/name
+        encoders.extend((folder/'config.json', next((folder/f for f in ('model.safetensors','pytorch_model.bin') if (folder/f).is_file()),folder/'pytorch_model.bin')))
+    return (base/'characters/yi/.venv-sovits/Scripts/python.exe',vendor/'TTS_infer_pack/TTS.py',
+            weights/'s2G2333k.pth',weights/'s1bert25hz-5kh-longer-epoch=12-step=369668.ckpt',*encoders)
+
+
+EXEC,_,VITS,T2S=voice_files(BASE)[:4]
 SYSTEM='系统慧慧'
 QUIET='无台词'
 TYPES=('旁白','内心独白','画外对白',QUIET,'对白')
@@ -58,9 +72,11 @@ def prepare(job,plan,note=print):
             note(f'复用 {num} 镜配音，{actor}');continue
         todo.append(dict(speaker=actor,ref=str(ref),prompt=prompt,text=s['line'].strip(),seed=s.get('voice_seed',42),out=str(dst)))
     if todo:
+        missing=[p.name for p in voice_files(BASE) if not p.is_file()]
+        if missing:raise ValueError('角色外配缺少 '+ '、'.join(missing)+'。请检查环境设置，或在编辑分镜中改用系统慧慧。')
         out.mkdir(exist_ok=True);log.mkdir(parents=True,exist_ok=True)
         save(log/'本次.json',todo); note(f'GPT-SoVITS 本地配音，共 {len(todo)} 句')
-        env=dict(os.environ,PYTHONUTF8='1',PYTHONUNBUFFERED='1',HF_HUB_OFFLINE='1',TRANSFORMERS_OFFLINE='1',HF_HUB_DISABLE_TELEMETRY='1',DO_NOT_TRACK='1')
+        env=dict(os.environ,MANYING_VOICE_BASE=str(BASE),PYTHONUTF8='1',PYTHONUNBUFFERED='1',HF_HUB_OFFLINE='1',TRANSFORMERS_OFFLINE='1',HF_HUB_DISABLE_TELEMETRY='1',DO_NOT_TRACK='1')
         with (log/'配音.log').open('ab') as stream:
             p=sp.Popen([EXEC,'-X','utf8',ROOT/'actors.py','--run',log/'本次.json'],env=env,cwd=VENDOR,stdin=sp.DEVNULL,stdout=stream,stderr=sp.STDOUT,creationflags=HIDE)
             try:
@@ -77,9 +93,8 @@ def generate(batch):
     sys.path[:0]=[str(VENDOR/'GPT_SoVITS'),str(VENDOR)]
     from GPT_SoVITS.TTS_infer_pack.TTS import TTS,TTS_Config
     import soundfile as sf, numpy as np
-    w=WEIGHTS/'gsv-v2final-pretrained'
     cfg=TTS_Config({'custom':dict(device='cuda:0',is_half=False,version='v2',
-        t2s_weights_path=str(w/'s1bert25hz-5kh-longer-epoch=12-step=369668.ckpt'),vits_weights_path=str(w/'s2G2333k.pth'),
+        t2s_weights_path=str(T2S),vits_weights_path=str(VITS),
         bert_base_path=str(WEIGHTS/'chinese-roberta-wwm-ext-large'),cnhuhbert_base_path=str(WEIGHTS/'chinese-hubert-base'))})
     cfg.configs_path=str(batch.parent/'本地.yaml'); tts=TTS(cfg)
     for item in read(batch):

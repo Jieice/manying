@@ -6,6 +6,8 @@
 !/LICENSE
 !/requirements*.txt
 !/config.py
+!/setup_desk.py
+!/test_desk.py
 !/manying.example.json
 # 核心运行模块，实验脚本和本机验收脚本默认不放行。
 !/actors.py

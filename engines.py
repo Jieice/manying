@@ -3,7 +3,7 @@ from pathlib import Path
 from urllib import request, error
 import psutil
 from threading import Event
-from config import COMFY_DATA
+from config import COMFY_DATA, ACTIVE, STRATA, PROFILE, additional_maps, model_map
 
 STOP=Event()
 
@@ -15,12 +15,12 @@ def checkpoint():
 ROOT = Path(__file__).resolve().parent
 DATA = COMFY_DATA
 COMFY = DATA/'ComfyUI'
-ST = Path(os.environ['LOCALAPPDATA'])/'Strata'
+ST = STRATA
 TERM = ST/'terminal/current'
-PROFILE = ST/'install/strata-qwen4-35b-a3b-custom-qwen4-heretic-v2-q4-k-xl.json'
 PY = Path(sys.executable).with_name('python.exe')
 LOCAL = request.build_opener(request.ProxyHandler({}))
 HIDE = sp.CREATE_NO_WINDOW
+VIDEO_NODES = ('ComfyUI-piFlow','ComfyUI-Spark-H3','comfyui-kjnodes')
 
 
 def read(p):
@@ -114,6 +114,9 @@ def engine(job, kind, note=print, *, disable_pinned=False):
     url='http://127.0.0.1:'+port
     env=dict(os.environ,PYTHONUTF8='1',PYTHONUNBUFFERED='1',HF_HUB_OFFLINE='1',TRANSFORMERS_OFFLINE='1',HF_HUB_DISABLE_TELEMETRY='1',DO_NOT_TRACK='1',NO_PROXY='127.0.0.1,localhost')
     if kind=='拆镜':
+        for file in (TERM/'python/python.exe', TERM/'strata.py', PROFILE):
+            if not file.is_file():
+                raise ValueError(f'本地导演缺少 {file}，请打开环境设置检查 Strata，或手写 @剧情。')
         cfg=read(PROFILE)
         cfg.update(log=str(work/'engine.log'),thinking='off',effort='off',port=int(port))
         args=cfg['args']
@@ -124,13 +127,18 @@ def engine(job, kind, note=print, *, disable_pinned=False):
         cmd=[TERM/'python/python.exe',TERM/'strata.py','serve','--config',config,'--host','127.0.0.1','--port',port,'--offline']
         cwd,health=TERM,'/health'
     else:
+        if not (COMFY/'main.py').is_file():
+            raise ValueError(f'找不到 {COMFY / "main.py"}，请在环境设置中选择 ComfyUI 的上一级目录。')
+        # ComfyUI 使用 YAML 解析，JSON 映射可安全表示带空格和反斜杠的 Windows 路径。
+        mapping = work/'manying-paths.yaml'
+        save(mapping, model_map(ACTIVE))
         for d in ['input','user','output','scratch']:
             (work/d).mkdir(exist_ok=True)
         cmd=[PY,'main.py','--listen','127.0.0.1','--port',port,'--offline','--disable-auto-launch','--disable-assets',
              '--use-pytorch-cross-attention','--reserve-vram','1','--preview-method','none','--cache-none',
-             '--extra-model-paths-config',DATA/'hot-model-paths.yaml',ROOT/'资产库/模型路径.yaml','--user-directory',work/'user','--input-directory',work/'input',
+             '--extra-model-paths-config',*additional_maps(ACTIVE),mapping,'--user-directory',work/'user','--input-directory',work/'input',
              '--output-directory',work/'output','--temp-directory',work/'scratch','--disable-all-custom-nodes',
-             '--whitelist-custom-nodes','ComfyUI-piFlow','ComfyUI-Spark-H3','comfyui-kjnodes']
+             '--whitelist-custom-nodes',*VIDEO_NODES]
         if disable_pinned:
             cmd.append('--disable-pinned-memory')
         cwd,health=COMFY,'/system_stats'

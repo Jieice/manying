@@ -1,4 +1,9 @@
+import config
+from setup_desk import Setup, check_python, inspect_async
+if __name__=='__main__':check_python()
+
 import os
+from copy import deepcopy
 import queue
 from task_status import TaskStatus
 from direction import script_input
@@ -10,7 +15,7 @@ from tkinter.scrolledtext import ScrolledText
 from pathlib import Path
 from PIL import Image, ImageTk
 from engines import ROOT, STOP, read, save, check_plan
-from actors import LIB,STILLS,SPEECH,assets,TYPES,SYSTEM,QUIET
+from actors import voice_files,LIB,STILLS,SPEECH,assets,TYPES,SYSTEM,QUIET
 from engines import PRESETS,clip_range
 from studio import JOBS, project, source_text, work
 from daily import Daily, NAMES
@@ -27,7 +32,7 @@ class Desk:
         if icon.is_file():
             root.iconbitmap(str(icon))
         root.title('漫影助手  ·  本地漫剧')
-        root.geometry('1040x760');root.minsize(900,620);root.configure(bg=PAPER)
+        root.geometry(f'{min(1040,root.winfo_screenwidth()-40)}x{min(760,root.winfo_screenheight()-90)}');root.minsize(900,620);root.configure(bg=PAPER)
         root.option_add('*Font',('Microsoft YaHei UI',10))
         self.job=None
         self.busy=False
@@ -37,7 +42,7 @@ class Desk:
         self.stage_cards=[]
         self.stage_titles=[]
         self.stage_notes=[]
-        top=tk.Frame(root,bg=INK,padx=26,pady=17);top.pack(fill='x')
+        top=tk.Frame(root,bg=INK,padx=20,pady=9);top.pack(fill='x')
         tk.Label(top,text='本地漫剧',bg=INK,fg='white',font=('Microsoft YaHei UI',19,'bold')).pack(side='left')
         tk.Label(top,text='    小说改编与短片创作',bg=INK,fg='#c2d2d8').pack(side='left',pady=(7,0))
         def library():
@@ -51,16 +56,18 @@ class Desk:
         def follow():
             from follow_video import Follow
             Follow(root)
+        self.setup_button=tk.Button(top,text='环境设置',command=self.settings,bg=INK,fg='white',relief='flat',padx=8,pady=5,cursor='hand2')
+        self.setup_button.pack(side='right')
         link=tk.Button(top,text='视频跟随',command=follow,bg=TEAL,fg='white',relief='flat',padx=14,pady=5,cursor='hand2')
         link.pack(side='right',padx=(0,12));self.buttons.append(link)
         tk.Button(top,text='模型库',command=library,bg=TEAL,fg='white',relief='flat',padx=14,pady=5,cursor='hand2').pack(side='right',padx=16)
         assets_btn=tk.Button(top,text='素材库',command=materials,bg=TEAL,fg='white',relief='flat',padx=14,pady=5,cursor='hand2')
         assets_btn.pack(side='right');self.buttons.append(assets_btn)
-        main=tk.Frame(root,bg=PAPER);main.pack(fill='both',expand=True,padx=26,pady=(14,12))
+        main=tk.Frame(root,bg=PAPER);main.pack(fill='both',expand=True,padx=20,pady=(9,8))
         def row(pady=0):
             f=tk.Frame(main,bg=PAPER);f.pack(fill='x',pady=pady);return f
         def btn(f,title,cmd,primary=False,lock=True):
-            b=tk.Button(f,text=title,command=cmd,bg=TEAL if primary else 'white',fg='white' if primary else INK,relief='flat',bd=0,padx=12,pady=7,cursor='hand2',activebackground='#cce4dd')
+            b=tk.Button(f,text=title,command=cmd,bg=TEAL if primary else 'white',fg='white' if primary else INK,relief='flat',bd=0,padx=10,pady=5,cursor='hand2',activebackground='#cce4dd')
             b.pack(side='left',padx=(0,8))
             if lock:self.buttons.append(b)
             return b
@@ -68,35 +75,42 @@ class Desk:
             from story_writer import Writer
             Writer(self)
 
-        overview=tk.Frame(main,bg=PAPER);overview.pack(fill='x',pady=(0,11))
+        self.write=write
+        overview=tk.Frame(main,bg=PAPER);overview.pack(fill='x',pady=(0,7))
         overview_left=tk.Frame(overview,bg=PAPER);overview_left.pack(side='left',fill='x',expand=True)
         self.project_label=tk.Label(overview_left,text='新作品',bg=PAPER,fg=INK,font=('Microsoft YaHei UI',15,'bold'),anchor='w')
         self.project_label.pack(anchor='w')
         self.project_hint=tk.Label(overview_left,text='从一个故事或一张人物图开始，软件会按步骤带你完成。',bg=PAPER,fg=MUTED,anchor='w')
         self.project_hint.pack(anchor='w',pady=(3,0))
-        self.next_button=tk.Button(overview,text='开始写剧情',command=write,bg=TEAL,fg='white',relief='flat',bd=0,padx=18,pady=9,cursor='hand2',activebackground='#0b7c76')
+        self.next_button=tk.Button(overview,text='开始写剧情',command=self.next_step,bg=TEAL,fg='white',relief='flat',bd=0,padx=18,pady=9,cursor='hand2',activebackground='#0b7c76')
         self.next_button.pack(side='right',padx=(16,0))
         self.buttons.append(self.next_button)
 
-        stage_bar=tk.Frame(main,bg=PAPER);stage_bar.pack(fill='x',pady=(0,14))
-        for index,(title,note) in enumerate((('1  准备素材','人物、场景、道具'),('2  写故事','剧情、对白、镜头'),('3  先预演','首帧、配音、构图'),('4  出成片','动态镜头与合成'))):
-            card=tk.Frame(stage_bar,bg=PANEL,highlightbackground=BORDER,highlightthickness=1,padx=12,pady=9)
+        stage_bar=tk.Frame(main,bg=PAPER);stage_bar.pack(fill='x',pady=(0,8))
+        for index,(title,note) in enumerate((('1  准备素材','人物、场景、道具'),('2  写故事','剧情、对白、镜头'),('3  静帧预演','可选，检查构图和声音'),('4  出成片','动态镜头与合成'))):
+            card=tk.Frame(stage_bar,bg=PANEL,highlightbackground=BORDER,highlightthickness=1,padx=12,pady=6)
             card.pack(side='left',fill='x',expand=True,padx=(0 if index==0 else 6,0))
             title_label=tk.Label(card,text=title,bg=PANEL,fg=INK,font=('Microsoft YaHei UI',10,'bold'),anchor='w')
             title_label.pack(anchor='w')
             note_label=tk.Label(card,text=note,bg=PANEL,fg=MUTED,font=('Microsoft YaHei UI',9),anchor='w')
             note_label.pack(anchor='w',pady=(3,0))
+            action=(materials,lambda:self.edit() if self.job and (self.job/'分镜.json').is_file() else self.next_step(),
+                    lambda:self.start('preview'),lambda:self.start('movie'))[index]
+            for widget in (card,title_label,note_label):
+                widget.config(cursor='hand2')
+                widget.bind('<Button-1>',lambda e,run=action:run() if not self.busy else None)
             self.stage_cards.append(card);self.stage_titles.append(title_label);self.stage_notes.append(note_label)
 
         f=row()
         tk.Label(f,text='开始创作',bg=PAPER,fg=TEAL,font=('Microsoft YaHei UI',10,'bold')).pack(side='left',padx=(0,12))
         btn(f,'写剧情',write,True);btn(f,'新建',self.clear);btn(f,'导入漫影章节',self.chapter);btn(f,'导入 TXT / MD',self.load);btn(f,'继续已有作品',self.resume)
-        btn(f,'使用说明',lambda:os.startfile(str(ROOT/'使用说明.txt')),lock=False)
+        btn(f,'使用说明',self.help,lock=False)
         self.title=tk.Label(main,text='输入故事    可以粘贴小说片段，也可以直接用 @人物 写日常剧情。',anchor='w',bg=PAPER,fg=INK,font=('Microsoft YaHei UI',11,'bold'))
-        self.title.pack(fill='x',pady=(12,6))
-        self.text=ScrolledText(main,wrap='word',height=7,bd=0,padx=12,pady=10,undo=True,bg='white',fg=INK,spacing2=4)
+        self.title.pack(fill='x',pady=(6,4))
+        workspace=tk.Frame(main,bg=PAPER)
+        self.text=ScrolledText(workspace,wrap='word',height=4,width=40,bd=0,padx=12,pady=10,undo=True,bg='white',fg=INK,spacing2=4)
         self.text.pack(fill='both',expand=True)
-        self.input_hint=tk.Label(main,text='建议先准备人物和场景素材，再写“谁在什么地方做什么，说什么话”。也可以直接点击“写剧情”。',anchor='w',bg=PAPER,fg=MUTED)
+        self.input_hint=tk.Label(main,text='',anchor='w',bg=PAPER,fg=MUTED)
         self.input_hint.pack(fill='x',pady=(5,0))
         f=row((10,8))
         tk.Label(f,text='基础设置',bg=PAPER,fg=TEAL,font=('Microsoft YaHei UI',10,'bold')).pack(side='left',padx=(0,12))
@@ -104,62 +118,64 @@ class Desk:
         self.spin=ttk.Spinbox(f,from_=1,to=24,width=4,textvariable=self.count,state='readonly');self.spin.pack(side='left')
         self.look=ttk.Combobox(f,state='readonly',width=10,values=PRESETS);self.look.set('小说国漫');self.look.pack(side='left',padx=(10,0));self.look.bind('<<ComboboxSelected>>',self.estimate)
         self.default_voice=ttk.Combobox(f,state='readonly',width=15,values=[SYSTEM]+list(assets(SPEECH,'wav')))
-        self.default_voice.set('行舟·平静');self.default_voice.pack(side='left',padx=(6,0))
+        self.novel_voice='行舟·平静' if all(p.is_file() for p in (*voice_files(config.VOICE_BASE),SPEECH/'行舟·平静.wav',SPEECH/'行舟·平静.txt')) else SYSTEM
+        self.default_voice.set(self.novel_voice);self.default_voice.pack(side='left',padx=(6,0))
         self.label=tk.Label(f,bg=PAPER,fg=MUTED,anchor='w');self.label.pack(side='left',padx=12)
         self.count.trace_add('write',self.estimate);self.estimate()
-        f=row((2,8))
+        f=row((2,7))
         btn(f,'拆成分镜',lambda:self.start('plan'));btn(f,'编辑分镜',self.edit)
         btn(f,'首帧配音预演',lambda:self.start('preview'))
+        btn(f,'生成动态成片',lambda:self.start('movie'),True)
         btn(f,'仅重新合成',lambda:self.start('mix'))
         self.stop=btn(f,'停止',self.cancel,lock=False);self.stop.config(state='disabled')
-        f=row((0,8))
-        btn(f,'生成动态成片',lambda:self.start('movie'),True)
-        tk.Label(f,text='640×352  普通 2 步，对白 4 步',bg=PAPER,fg=MUTED).pack(side='left',padx=(0,18))
-        btn(f,'原生四步',lambda:self.start(MODES[0]))
-        tk.Label(f,text='960×544  预演后可直接生成',bg=PAPER,fg=MUTED).pack(side='left')
-        self.status=tk.StringVar(root,value='先写剧情或导入内容，下一步会显示在上方。')
+        self.status=tk.StringVar(root,value='可以先预演静帧和声音，也可以直接生成动态成片。')
         self.tracker=None
-        tk.Label(main,textvariable=self.status,width=1,anchor='w',fg=TEAL,bg=PAPER).pack(fill='x',pady=(0,8))
-        self.progress=ttk.Progressbar(main,mode='indeterminate');self.progress.pack(fill='x')
-        self.log=ScrolledText(main,height=4,bg='#e4e9e8',fg=INK,relief='flat',bd=0,padx=10,pady=6,state='disabled',wrap='word')
-        self.log.pack(fill='x',pady=(5,8))
-        f=row();btn(f,'打开作品目录',lambda:self.open(''),lock=False);btn(f,'分镜看片页',lambda:self.open('看片.html'),lock=False)
+        tk.Label(main,textvariable=self.status,width=1,anchor='w',fg=TEAL,bg=PAPER).pack(fill='x',pady=(0,4))
+        self.progress=ttk.Progressbar(main,mode='determinate');self.progress.pack(fill='x')
+        f=row((8,0));btn(f,'打开作品目录',lambda:self.open(''),lock=False);btn(f,'分镜看片页',lambda:self.open('看片.html'),lock=False)
         btn(f,'播放预演',lambda:self.open('预演.mp4'),lock=False);btn(f,'播放成片',lambda:self.open('成片.mp4'),lock=False)
-        btn(f,'播放四步',lambda:self.play_high(MODES[0]),lock=False)
-        more=tk.Frame(main,bg=PAPER)
-        def toggle():
-            if more.winfo_manager():
-                more.pack_forget();expand.config(text='更多工具与样片 ▾')
-            else:
-                more.pack(fill='x');expand.config(text='收起更多工具 ▴')
-                root.update_idletasks()
-                if root.state()=='normal' and root.winfo_reqheight()>root.winfo_height():
-                    root.geometry(f'{root.winfo_width()}x{min(root.winfo_reqheight(),root.winfo_screenheight()-80)}')
-        expand=btn(f,'更多工具与样片 ▾',toggle,lock=False)
+        more=tk.Frame(workspace,bg=PAPER)
+        self.log=ScrolledText(workspace,height=4,bg='#e4e9e8',fg=INK,relief='flat',bd=0,padx=10,pady=6,state='disabled',wrap='word')
+        def switch(panel):
+            for item in (self.text,more,self.log):item.pack_forget()
+            panel.pack(fill='both',expand=True)
+            expand.config(text='收起更多工具 ▴' if panel is more else '更多工具与样片 ▾')
+            details.config(text='返回原文' if panel is self.log else '任务日志')
+            self.input_hint.config(text='点击“返回原文”继续编辑。' if panel is self.log else
+                                   '高级采样另存到作品目录，普通成片和预演保持不变。' if panel is more else
+                                   '预演只看静帧和声音。生成动态成片会自动补齐前面的步骤，可直接点击。')
+            self.title.config(text='任务日志' if panel is self.log else '更多工具与样片' if panel is more else self.story_title)
+            if panel is self.log:self.log.see('end')
+        self.show_input=lambda:switch(self.text)
+        self.show_log=lambda:switch(self.log)
+        details=btn(f,'任务日志',lambda:switch(self.text if self.log.frame.winfo_manager() else self.log),lock=False)
+        expand=btn(f,'更多工具与样片 ▾',lambda:switch(self.text if more.winfo_manager() else more),lock=False)
         def extra_row(pady=0):
             f=tk.Frame(more,bg=PAPER);f.pack(fill='x',pady=pady);return f
-        f=extra_row((8,0));btn(f,'日常创作',lambda:Daily(self));btn(f,'查看示例',lambda:self.load_job(JOBS/'归航'))
-        btn(f,'工作流文件',lambda:self.open('漫影画布'),lock=False)
-        f=extra_row((8,0));btn(f,'日常样片',lambda:self.load_job(JOBS/'落叶'));btn(f,'播放快剪',lambda:os.startfile(str(JOBS/'落叶/快剪版.mp4')),lock=False);btn(f,'国漫样片',lambda:self.load_job(JOBS/'听雨三镜版'))
-        btn(f,'对白样片',lambda:self.load_job(JOBS/'你的新帽子'))
-        btn(f,'素材目录',lambda:os.startfile(str(LIB)),lock=False);btn(f,'配音对照',lambda:os.startfile(str(ROOT/'验收/试音/配音对照.wav')),lock=False)
-        f=extra_row((8,0))
-        tk.Label(f,text='960 × 544   ',bg=PAPER,fg=TEAL,font=('Microsoft YaHei UI',10,'bold')).pack(side='left')
-        btn(f,'原片二采',lambda:self.start(MODES[1]))
-        btn(f,'播放二采',lambda:self.play_high(MODES[1]),lock=False)
-        tk.Frame(f,bg='#c6cfcd',width=1).pack(side='left',fill='y',padx=(4,12),pady=4)
-        btn(f,NATIVE_HD,lambda:self.start(NATIVE_HD),True)
-        btn(f,'播放768p',lambda:self.play_high(NATIVE_HD),lock=False)
-        f=extra_row((6,0))
-        btn(f,FULL_HD,lambda:self.start(FULL_HD),True)
-        btn(f,'播放1080p',lambda:self.play_high(FULL_HD),lock=False)
+        f=extra_row();btn(f,'日常创作',lambda:Daily(self));btn(f,'工作流文件',lambda:self.open('漫影画布'),lock=False)
+        if LIB.is_dir():btn(f,'素材目录',lambda:os.startfile(str(LIB)),lock=False)
+        if (ROOT/'验收/试音/配音对照.wav').is_file():btn(f,'配音对照',lambda:os.startfile(str(ROOT/'验收/试音/配音对照.wav')),lock=False)
+        samples=[(label,JOBS/name) for label,name in [('查看示例','归航'),('日常样片','落叶'),('国漫样片','听雨三镜版'),('对白样片','你的新帽子')] if (JOBS/name/'原文.txt').is_file()]
+        if samples:
+            f=extra_row(2)
+            for label,path in samples:btn(f,label,lambda p=path:self.load_job(p))
+            if (JOBS/'落叶/快剪版.mp4').is_file():btn(f,'播放快剪',lambda:os.startfile(str(JOBS/'落叶/快剪版.mp4')),lock=False)
+            if (JOBS/'听雨三镜版/高分采样'/FULL_HD/'768与1080同步对照.mp4').is_file():btn(f,'听雨对照',self.compare_rain,lock=False)
+        f=extra_row(2)
+        btn(f,'原生四步',lambda:self.start(MODES[0]));btn(f,'播放四步',lambda:self.play_high(MODES[0]),lock=False)
+        btn(f,'原片二采',lambda:self.start(MODES[1]));btn(f,'播放二采',lambda:self.play_high(MODES[1]),lock=False)
+        tk.Label(f,text='960 × 544',bg=PAPER,fg=TEAL).pack(side='left')
+        f=extra_row(2)
+        btn(f,NATIVE_HD,lambda:self.start(NATIVE_HD),True);btn(f,'播放768p',lambda:self.play_high(NATIVE_HD),lock=False)
+        btn(f,FULL_HD,lambda:self.start(FULL_HD),True);btn(f,'播放1080p',lambda:self.play_high(FULL_HD),lock=False)
         btn(f,'试一镜',lambda:self.trial(False));btn(f,'播放试镜',lambda:self.trial(True),lock=False)
-        btn(f,'听雨对照',self.compare_rain,lock=False)
-        tk.Label(f,text='从原生768p二采，保留原声。',bg=PAPER,fg=MUTED).pack(side='left')
-        self.say('写剧情可用 @ 选角色，用“选地点”统一环境。原生四步、二采和样片已收进“更多工具与样片”。')
+        self.story_title=self.title.cget('text')
+        self.show_input()
+        self.text.bind('<<Modified>>',self.on_input)
         self.refresh_workflow()
+        workspace.pack(fill='both',expand=True,before=self.input_hint)
         root.update_idletasks()
-        root.minsize(max(800,root.winfo_reqwidth()),max(550,root.winfo_reqheight()))
+        root.minsize(max(900,root.winfo_reqwidth()),max(620,root.winfo_reqheight()-workspace.winfo_reqheight()+more.winfo_reqheight()))
         root.protocol('WM_DELETE_WINDOW',self.close)
         self.poll_timer=root.after(150,self.poll)
         root.bind('<Destroy>',lambda e:root.after_cancel(self.poll_timer) if e.widget is root else None,add='+')
@@ -177,45 +193,83 @@ class Desk:
             if self.look.get()=='日常可爱':self.default_voice.set('无台词');self.default_voice.config(state='disabled')
             else:
                 self.default_voice.config(state='readonly')
-                if (len(_)==1 or self.default_voice.get() in ('无台词','无外配','多种音色')):self.default_voice.set(SYSTEM if self.look.get()=='经典二维' else '行舟·平静')
-            self.label.config(text=f'{hint}    /    约 7 到 9 分钟一镜')
+                if (len(_)==1 or self.default_voice.get() in ('无台词','无外配','多种音色')):self.default_voice.set(SYSTEM if self.look.get()=='经典二维' else self.novel_voice)
+            self.label.config(text=hint)
 
     def say(self,text):
+        if not self.busy:self.status.set(str(text).splitlines()[0][:52] if text else '')
         self.log.config(state='normal');self.log.insert('end',str(text)+'\n');self.log.see('end');self.log.config(state='disabled')
+
+    def begin_setup(self):
+        raw,_,error=config.load_local()
+        first=raw is None and not error
+        if first:
+            try:config.write_local(dict.fromkeys(config.ENV,''),None)
+            except (OSError,ValueError) as exc:self.say(f'未写入初始配置，{exc}')
+        if first or error:
+            self.settings(first=first)
+        self.update_setup(False)
+
+    def settings(self,first=False):
+        return Setup(self.root,self.update_setup,first)
+
+    def update_setup(self,restart):
+        self.restart=restart
+        if restart:
+            self.setup_button.config(text='环境设置 · 重开生效')
+            self.say('已保存设置。重开漫影后使用新路径，当前任务不受影响。')
+            return
+        def report(result):
+            if self.restart:return
+            missing=sum(bool(x) for x in result.values())
+            self.setup_button.config(text='环境设置'+(f' · {missing} 项待补' if missing else ' · 已检查'))
+        inspect_async(self.root,config.ACTIVE,report)
+
+    def help(self):
+        doc=ROOT/'使用说明.txt'
+        if doc.is_file():return os.startfile(str(doc))
+        win=tk.Toplevel(self.root);win.title('漫影使用说明')
+        body=ScrolledText(win,wrap='char',padx=16,pady=10)
+        body.pack(fill='both',expand=True)
+        body.insert('1.0',(ROOT/'README.md').read_text('utf-8-sig'));body.config(state='disabled')
+
+    def on_input(self,event):
+        if not self.text.edit_modified():return
+        self.text.edit_modified(False)
+        if not self.busy and not self.job:self.refresh_workflow()
+
+    def workflow(self):
+        if not self.job:
+            text=self.text.get('1.0','end-1c').strip()
+            if not text:return 0,'新作品','先选人物和场景，或直接写一段故事。','开始写剧情',self.write
+            if script_input(text):return 1,'新剧情','已识别 @人物，下一步选图并核对角色。','绑定角色图片',self.write
+        file=self.job/'分镜.json' if self.job else None
+        name=self.job.name if self.job else '新故事'
+        if not file or not file.is_file():
+            return 1,name,'原文已就绪，可自动拆镜，也可以点写剧情手动编排。','生成分镜',lambda:self.start('plan')
+        plan=read(file);name=plan.get('title') or name
+        def fresh(filename):
+            path=self.job/filename
+            return path.is_file() and path.stat().st_size>0 and path.stat().st_mtime_ns>=file.stat().st_mtime_ns
+        complete=all((self.job/'首帧'/f'{i:02}.png').is_file() for i in range(1,len(plan['shots'])+1))
+        if complete and fresh('成片.mp4'):
+            return 4,name,'成片已输出，可播放或继续编辑分镜。','播放成片',lambda:self.open('成片.mp4')
+        if complete and fresh('预演.mp4'):
+            return 3,name,'预演已完成，确认构图和台词后就可以出片。','生成动态成片',lambda:self.start('movie')
+        return 2,name,'可先预演静帧和声音，也可直接生成动态成片。','首帧配音预演',lambda:self.start('preview')
 
     def next_step(self):
         if self.busy:return
-        if not self.job:
-            from story_writer import Writer
-            Writer(self)
-        elif not (self.job/'分镜.json').is_file():
-            self.start('plan')
-        elif not (self.job/'预演.mp4').is_file() or not (self.job/'首帧/01.png').is_file():
-            self.start('preview')
-        elif not (self.job/'成片.mp4').is_file():
-            self.start('movie')
-        else:
-            self.open('成片.mp4')
+        if self.next_button['text']=='播放成片':
+            self.refresh_workflow()
+            if self.next_button['text']!='播放成片':return
+        self.next_action()
 
     def refresh_workflow(self):
-        if not hasattr(self,'stage_cards') or not hasattr(self,'next_button'):
-            return
-        plan=bool(self.job and (self.job/'分镜.json').is_file())
-        preview=bool(plan and self.job and (self.job/'首帧/01.png').is_file() and (self.job/'预演.mp4').is_file())
-        movie=bool(preview and self.job and (self.job/'成片.mp4').is_file())
-        if not self.job:
-            current=0;name='新作品';hint='从一个故事或一张人物图开始，软件会按步骤带你完成。';action='开始写剧情'
-        elif not plan:
-            current=1;name=self.job.name;hint='原文已经载入，下一步是生成可编辑的镜头表。';action='生成分镜'
-        elif not preview:
-            current=2;name=self.job.name;hint='分镜已经准备好，先预演可以检查首帧、对白和构图。';action='首帧配音预演'
-        elif not movie:
-            current=3;name=self.job.name;hint='预演已经完成，确认构图后再生成动态成片。';action='生成动态成片'
-        else:
-            current=4;name=self.job.name;hint='成片已经输出，可以播放、重新合成或继续修改分镜。';action='播放成片'
-        self.project_label.config(text=name)
+        current,name,hint,action,self.next_action=self.workflow()
+        self.project_label.config(text=name[:32])
         self.project_hint.config(text=hint)
-        self.next_button.config(text=action,command=self.next_step)
+        self.next_button.config(text=action)
         for index,(card,title_label,note_label) in enumerate(zip(self.stage_cards,self.stage_titles,self.stage_notes)):
             if index<current:
                 bg=SOFT_TEAL;fg=INK;muted='#3c665e'
@@ -224,13 +278,12 @@ class Desk:
             else:
                 bg=DISABLED;fg=INK;muted=MUTED
             card.config(bg=bg);title_label.config(bg=bg,fg=fg);note_label.config(bg=bg,fg=muted)
-        if not self.busy:
-            self.status.set({0:'先准备素材或写剧情，顶部会显示下一步。',1:'可以生成分镜，也可以先点“写剧情”绑定人物和场景。',2:'先做首帧配音预演，确认静帧和台词后再生成动态镜头。',3:'预演通过后再生成动态成片，已有镜头会按缓存复用。',4:'成片已完成，修改分镜后只会重做受影响的内容。'}[current])
 
     def clear(self):
-        if self.job:self.default_voice.set(SYSTEM if self.look.get()=='经典二维' else '行舟·平静')
+        if self.job:self.default_voice.set(SYSTEM if self.look.get()=='经典二维' else self.novel_voice)
         self.look.config(state='readonly');self.default_voice.config(state='readonly');self.job=None;self.spin.config(state='readonly');self.count.set(2)
-        self.title.config(text='输入故事    可以粘贴小说片段，也可以直接用 @人物 写日常剧情。')
+        self.story_title='输入故事    可以粘贴小说片段，也可以直接用 @人物 写日常剧情。'
+        self.show_input();self.status.set('请写剧情或导入原文。');self.progress.config(value=0)
         self.text.config(state='normal');self.text.delete('1.0','end');self.text.edit_reset()
         self.refresh_workflow()
 
@@ -240,7 +293,7 @@ class Desk:
         if path:
             try:
                 text=source_text(Path(path))
-                self.clear();self.text.insert('1.0',text);self.title.config(text=f'{Path(path).name}    /    {len(text)} 字，可删减后生成')
+                self.clear();self.text.insert('1.0',text);self.story_title=f'{Path(path).name}    /    {len(text)} 字，可删减后生成';self.show_input()
                 self.refresh_workflow()
             except Exception as e:messagebox.showerror('读取失败',str(e))
 
@@ -285,7 +338,7 @@ class Desk:
             plan=read(job/'分镜.json');name=plan.get('title') or name
             self.look.set(plan.get('look','经典二维'));self.look.config(state='disabled')
             self.count.set(len(plan['shots']));self.spin.config(state='disabled')
-        self.title.config(text=f'{name}    /    {job.name}    /    续做模式，原文只读')
+        self.story_title=f'{name}    /    {job.name}    /    续做模式，原文只读';self.show_input();self.status.set('已载入作品，原文只读。')
         self.say(f'当前作品：{job.name}。如需替换原文，请新建作品。')
         if (job/'剧情草稿.json').is_file() and (job/'分镜.json').is_file() and plan.get('story_input'):
             shots=plan['shots']
@@ -304,9 +357,24 @@ class Desk:
     def edit(self):
         if not self.job or not (self.job/'分镜.json').exists():
             self.say('先点击“拆成分镜”，或继续已有作品。');return
-        dlg=tk.Toplevel(self.root);dlg.title('编辑镜头');dlg.geometry('770x710');dlg.transient(self.root);dlg.grab_set()
-        plan=read(self.job/'分镜.json');shots=plan['shots'];idx=0
-        head=ttk.Frame(dlg);head.pack(fill='x',padx=16,pady=12)
+        dlg=tk.Toplevel(self.root);dlg.title('编辑镜头');dlg.geometry(f'{min(1040,dlg.winfo_screenwidth()-40)}x{min(710,dlg.winfo_screenheight()-85)}');dlg.transient(self.root);dlg.grab_set()
+        file=self.job/'分镜.json';previous=self.job/'上次分镜.json'
+        baseline=read(file);plan=deepcopy(baseline);shots=plan['shots'];idx=0
+        side=tk.Frame(dlg,bg=PANEL,padx=10,pady=12);side.pack(side='left',fill='y')
+        tk.Label(side,text='镜头列表',bg=PANEL,fg=TEAL,font=('Microsoft YaHei UI',12,'bold')).pack(anchor='w')
+        rail=ttk.Frame(side);rail.pack(fill='both',expand=True,pady=8)
+        shots_box=tk.Listbox(rail,width=23,exportselection=False,activestyle='none',bd=0,highlightthickness=0,
+                             selectbackground=TEAL,selectforeground='white',fg=INK)
+        scroll=ttk.Scrollbar(rail,command=shots_box.yview);scroll.pack(side='right',fill='y')
+        shots_box.configure(yscrollcommand=scroll.set);shots_box.pack(fill='both',expand=True)
+        def row_text(i):
+            shot=shots[i]
+            link='接拍' if shot.get('chain') else '切镜' if shot.get('cut') else '开场' if i==0 else '独立'
+            return f'{i+1:02}   {link}   {clip_range(shot)[1]/24:.1f} 秒'+('   重做' if i in requested else '')
+        def select_row(i):
+            shots_box.selection_clear(0,'end');shots_box.selection_set(i);shots_box.activate(i);shots_box.see(i)
+        panel=ttk.Frame(dlg);panel.pack(fill='both',expand=True)
+        head=ttk.Frame(panel);head.pack(fill='x',padx=16,pady=8)
         pos=ttk.Label(head);pos.pack(side='left')
         voice=ttk.Combobox(head,state='readonly',values=TYPES,width=8);voice.pack(side='right')
         ttk.Label(head,text='声音模式    ').pack(side='right')
@@ -321,13 +389,15 @@ class Desk:
         original=tk.BooleanVar(dlg)
         original_btn=ttk.Checkbutton(head,text='无台词保留原声',variable=original)
         original_btn.pack(side='left',padx=10)
-        thumb=ttk.Label(dlg);thumb.pack()
+        strip=ttk.Frame(panel);strip.pack(fill='x',padx=16)
+        thumb=ttk.Label(strip);thumb.pack(side='left')
+        references=ttk.Label(strip,wraplength=430,foreground=TEAL,justify='left');references.pack(side='left',padx=16)
         edits={}
         for k,text,rows in [('frame','首帧构图',3),('action','动态与镜头',3),('line','旁白或台词',1)]:
-            label=ttk.Label(dlg,text=text);label.pack(anchor='w',padx=16)
+            label=ttk.Label(panel,text=text);label.pack(anchor='w',padx=16)
             if k=='frame':frame_label=label
-            edits[k]=tk.Text(dlg,height=rows,wrap='word',bd=1,relief='solid',padx=8,pady=4);edits[k].pack(fill='x',padx=16,pady=(3,8))
-        settings=ttk.Frame(dlg);settings.pack(fill='x',padx=16,pady=4)
+            edits[k]=tk.Text(panel,height=rows,wrap='word',bd=1,relief='solid',padx=8,pady=4);edits[k].pack(fill='x',padx=16,pady=(3,8))
+        settings=ttk.Frame(panel);settings.pack(fill='x',padx=16,pady=4)
         ref=ttk.Combobox(settings,state='readonly',width=4);ttk.Label(settings,text='参考镜号，0 为独立构图  ').pack(side='left');ref.pack(side='left')
         flag=tk.BooleanVar();ttk.Checkbutton(settings,text='下次重新生成本镜视频',variable=flag).pack(side='right')
         asset=ttk.Combobox(settings,state='readonly',values=['跟随镜号']+list(assets(STILLS,'png')),width=18)
@@ -360,13 +430,13 @@ class Desk:
             from materials import MaterialLibrary
             MaterialLibrary(dlg,apply=apply_card,text_only=append_text)
         picker=ttk.Button(settings,text='选素材',width=7,command=pick_card);picker.pack(side='left',padx=5)
-        timing=ttk.Frame(dlg);timing.pack(fill='x',padx=16,pady=6)
+        timing=ttk.Frame(panel);timing.pack(fill='x',padx=16,pady=6)
         def frame_entry(label):
             ttk.Label(timing,text=label).pack(side='left');v=tk.StringVar(value='0')
             ttk.Entry(timing,textvariable=v,width=5).pack(side='left',padx=6);return v
         start=frame_entry('入点帧');duration=frame_entry('保留帧数')
         ttk.Label(timing,text='每秒 24 帧，保留 0 代表用到结尾。对白用视频原声。').pack(side='left')
-        effects=ttk.Frame(dlg);effects.pack(fill='x',padx=16,pady=2)
+        effects=ttk.Frame(panel);effects.pack(fill='x',padx=16,pady=2)
         motion=tk.BooleanVar(dlg);ttk.Checkbutton(effects,text='动作连贯修复 LoRA',variable=motion).pack(side='left')
         talk=ttk.Combobox(effects,values=NAMES[:2],width=8,state='disabled');talk.pack(side='right')
         cast=ttk.Label(effects);cast.pack(side='right',padx=6)
@@ -414,6 +484,7 @@ class Desk:
         ref.bind('<<ComboboxSelected>>',sync_model)
         asset.bind('<<ComboboxSelected>>',sync_model)
         requested=set()
+        for i in range(len(shots)):shots_box.insert('end',row_text(i))
         def collect():
             try:first,length=int(start.get()),int(duration.get())
             except ValueError:
@@ -436,16 +507,31 @@ class Desk:
                 messagebox.showerror('剪辑范围',str(exc),parent=dlg);return False
             if flag.get():requested.add(idx)
             else:requested.discard(idx)
+            shots_box.delete(idx);shots_box.insert(idx,row_text(idx))
             return True
         def show(i):
             nonlocal idx
             idx=i;s=shots[i];pos.config(text=f'第 {i+1} 镜，共 {len(shots)} 镜')
-            frame_label.config(text='结束构图，起点取上一镜剪出的最后一帧' if s.get('chain') else '首帧构图')
+            select_row(i)
+            frame_label.config(text='结束构图' if s.get('chain') else '首帧构图')
+            if s.get('chain'):
+                first,length=clip_range(shots[i-1])
+                source=f'从第 {i:02} 镜原片第 {first+length-1} 帧接拍（从 0 计），左图为结束构图。'
+            else:source='切镜，重新构图。' if s.get('cut') else '从本镜首帧开始。'
+            refs=[]
+            if (self.job/'指定首帧'/f'{i+1:02}.png').is_file():refs.append('指定图片')
+            elif s.get('still_mode')=='compose':
+                for letter,label,key in [('A','甲','profile'),('B','乙','profile_B')]:
+                    angle=s.get('view_'+letter)
+                    if not angle and not (self.job/'日常参考'/f'{letter}.png').is_file():continue
+                    refs.append(label+' '+(angle or '原图')+('，补侧面' if s.get(key) else ''))
+                refs.extend(plan.get('material_images',[]))
+            references.config(text=source+('\n参考    '+'    '.join(refs) if refs else ''))
             file=self.job/'首帧'/f'{i+1:02}.png'
             if file.is_file():
                 with Image.open(file) as im:
-                    im.thumbnail((260,144));thumb.image=ImageTk.PhotoImage(im);thumb.config(image=thumb.image,text='')
-            else:thumb.config(image='',text='生成预演后可查看首帧')
+                    im.thumbnail((230,126));thumb.image=ImageTk.PhotoImage(im);thumb.config(image=thumb.image,text='')
+            else:thumb.config(image='',text='预演后可查看构图')
             for k,v in edits.items():
                 v.configure(state='normal');v.delete('1.0','end');v.insert('1.0',s.get(k,''))
             if s.get('still_mode') in ('direct','reuse'):edits['frame'].configure(state='disabled')
@@ -460,8 +546,27 @@ class Desk:
             talk.config(values=[a[:8]+'说话',b[:8]+'说话'] if b else NAMES[:2])
             talk.current(1 if s.get('talker')=='B' else 0);talk.configure(state='readonly' if b else 'disabled')
             cast.configure(text=('甲 '+a[:10]+('，乙 '+b[:10] if b else '')) if fixed else '')
+        def jump(event):
+            selected=shots_box.curselection()
+            if selected and selected[0]!=idx:
+                if collect():show(selected[0])
+                else:select_row(idx)
+        shots_box.bind('<<ListboxSelect>>',jump)
         def turn(delta):
             if collect():show((idx+delta)%len(shots))
+        def store_plan(updated):
+            if read(file)!=baseline:raise ValueError('分镜已在其他窗口修改，请重新打开。')
+            if updated!=baseline:
+                save(previous,baseline);save(file,updated)
+        def restore():
+            if not messagebox.askyesno('恢复上次分镜','将放弃窗口中未保存的修改。当前已保存分镜会备份为上次分镜，原始素材和视频保留。是否继续？',parent=dlg):return
+            try:
+                old=check_plan(read(previous))
+                store_plan(old)
+            except (OSError,ValueError) as exc:
+                messagebox.showerror('无法恢复',str(exc),parent=dlg);return
+            dlg.destroy();self.load_job(self.job);self.say('已恢复上次分镜，制作前请核对参考图和接拍关系。')
+        if previous.is_file():ttk.Button(side,text='恢复上次分镜',command=restore).pack(fill='x')
         def commit():
             if not collect():return
             try:
@@ -469,10 +574,11 @@ class Desk:
                 if pending:
                     from materials import save_shot_images
                     save_shot_images(self.job,shots,pending)
+                updated=deepcopy(plan)
+                for i in requested:updated['shots'][i]['seed']=int(shots[i].get('seed',21208+i))+1
+                store_plan(updated)
             except (ValueError,OSError) as e:messagebox.showerror('分镜待修正',str(e),parent=dlg);return
-            for i in requested:shots[i]['seed']=int(shots[i].get('seed',21208+i))+1
-            file=self.job/'分镜.json';save(self.job/'上次分镜.json',read(file));save(file,plan)
-            dlg.destroy();self.estimate();self.say('分镜已保存。点击生成动态成片将只重做受影响的素材。')
+            dlg.destroy();self.estimate();self.refresh_workflow();self.say('分镜已保存。点击生成动态成片将只重做受影响的素材。')
         def add_still():
             source=self.job/'首帧'/f'{idx+1:02}.png'
             if not source.is_file():messagebox.showinfo('保存基准图','请先生成预演，再选择通过的首帧。',parent=dlg);return
@@ -483,6 +589,7 @@ class Desk:
                 messagebox.showerror('名称无效','请使用简短的文件名。',parent=dlg);return
             path=STILLS/(name+'.png')
             try:
+                STILLS.mkdir(parents=True,exist_ok=True)
                 data=source.read_bytes()
                 with path.open('xb') as out:out.write(data)
             except FileExistsError:messagebox.showinfo('同名基准图已存在','请换个名字，旧版会保留。',parent=dlg);return
@@ -493,7 +600,7 @@ class Desk:
             source=self.job/'视频'/f'{idx+1:02}.mp4'
             if source.is_file():os.startfile(str(source))
             else:messagebox.showinfo('逐镜看片','请先生成动态成片，原片会保留剪掉的动作。',parent=dlg)
-        nav=ttk.Frame(dlg);nav.pack(fill='x',padx=16,pady=12)
+        nav=ttk.Frame(panel);nav.pack(side='bottom',fill='x',padx=16,pady=8,before=head)
         ttk.Button(nav,text='上一镜',command=lambda:turn(-1)).pack(side='left');ttk.Button(nav,text='下一镜',command=lambda:turn(1)).pack(side='left')
         ttk.Button(nav,text='把当前首帧存为基准图',command=add_still).pack(side='left',padx=10)
         ttk.Button(nav,text='播放未剪原片',command=raw_clip).pack(side='left')
@@ -598,8 +705,15 @@ class Desk:
             for b in self.buttons:b.config(state='normal')
             if not (self.job/'分镜.json').exists():self.spin.config(state='readonly');self.look.config(state='readonly');self.estimate()
             else:
-                try:self.count.set(len(read(self.job/'分镜.json')['shots']))
-                except ValueError:pass
+                try:
+                    plan=read(self.job/'分镜.json')
+                    self.count.set(len(plan['shots']))
+                    self.story_title=f"{plan.get('title') or self.job.name}    /    {self.job.name}    /    续做模式，原文只读"
+                    if self.text.frame.winfo_manager():self.title.config(text=self.story_title)
+                except (OSError,ValueError,KeyError):
+                    self.say('分镜文件无法读取，请检查作品目录。');self.show_log();continue
+            self.refresh_workflow()
+            if self.tracker.result.startswith('制作暂停'):self.show_log()
         if self.busy:
             current=self.tracker.text()
             if current!=self.status.get():self.status.set(current)
@@ -615,4 +729,4 @@ class Desk:
 
 
 if __name__=='__main__':
-    root=tk.Tk();Desk(root);root.mainloop()
+    root=tk.Tk();app=Desk(root);app.begin_setup();root.mainloop()

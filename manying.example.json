@@ -3,5 +3,6 @@
   "models": "E:/path/to/Models/ComfyUI/models",
   "voice_base": "D:/path/to/memory-suite-v2",
   "mystudio_projects": "E:/path/to/MYStudio-projects",
+  "strata_profile": "C:/path/to/Strata/install/profile.json",
   "motion_lora": "E:/path/to/Models/ComfyUI/models/loras/Motion_Repair_V2.safetensors"
 }

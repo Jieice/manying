@@ -82,7 +82,12 @@ class ModelLibrary:
 
     def open_dir(self):
         folder=FOLDERS[self.folder.get()]
-        os.startfile(str(store.folder_path(folder) if folder else store.MODELS))
+        try:
+            path=store.folder_path(folder) if folder else store.MODELS
+            if not path.is_dir():raise ValueError('目录不存在')
+            os.startfile(str(path))
+        except (ValueError,OSError):
+            self.status.set(f'请在环境设置中检查共享模型目录和子目录 {store.MODELS/folder}。')
 
     def copy_words(self):
         text=self.fields['triggers'].get().strip()

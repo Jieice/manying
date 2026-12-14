@@ -79,13 +79,15 @@ class TaskStatus:
             self.since=time.monotonic()
             if new:self.shot=f'{new[1]} {new[2]}/{new[3]}'
             else:self.shot=f'高分视频 {high[1]}/{high[2]}'
+            current,total=(new[2],new[3]) if new else (high[1],high[2])
+            self.shot+=f'  后续 {max(0,int(total)-int(current))} 镜'
             self.label='准备参考图'
         elif '引擎已就绪' in msg:self.label='拆解原文，等待分镜' if '拆镜' in msg else '引擎已就绪，准备推理'
         elif '正在启动' in msg:self.label='启动'+msg.split('，')[0]+'引擎'
         else:
             self.label=msg.split('\n')[0][:30]
             if any(x in msg for x in ('已复用','已读取','已退出','制作预演','制作成片','已输出','合成','已完成','已停止','制作暂停')):self.shot=''
-        if '制作暂停' in msg:self.result='制作暂停，请查看下方日志'
+        if '制作暂停' in msg:self.result='制作暂停，请查看任务日志'
         elif '已停止' in msg:self.result='已停止，保留已完成素材'
 
     def text(self,done=False):

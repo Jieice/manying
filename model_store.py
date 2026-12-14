@@ -201,7 +201,7 @@ def install(item,progress):
             target=candidate;folder=target.parent.name;reuse=True;break
         if not reuse:
             if src and not folder and not inspect(src)[0]:raise ValueError('此文件未识别出模型类型，请手动选择目录。')
-            if shutil.disk_usage(MODELS).free<size:raise ValueError('E 盘剩余空间不足。')
+            if shutil.disk_usage(MODELS).free<size:raise ValueError('共享模型目录所在磁盘剩余空间不足。')
             if src is None:
                 if not item.get('version_id') or not item.get('file_id'):
                     raise ValueError('已登记的文件缺失，请重新选择本地文件。')

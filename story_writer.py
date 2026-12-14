@@ -9,7 +9,7 @@ from actors import STILLS, assets, QUIET
 from engines import PRESETS, check_plan, clip_range, save, read
 from studio import project, JOBS
 from daily import photo
-from direction import bind_roles, role_labels, script_input, ANGLE, FACING, CAMERA, SPEECH, dialogue, direction, frame_direction, view_for, TURN, CUTS, split_cut, pair_direction
+from direction import bind_roles, role_labels, ANGLE, FACING, CAMERA, SPEECH, dialogue, direction, frame_direction, view_for, TURN, CUTS, split_cut, pair_direction
 
 MODES=('按场景重画首帧','同框图直接开拍')
 SCENES={'古镇雨巷':'雨后古镇的青石小巷，黄昏时分，暖色灯笼从右后方照亮人物，地面有浅浅的积水反光。',
@@ -285,13 +285,13 @@ class Writer:
             except Exception as e:messagebox.showerror('检查素材',str(e),parent=w)
             if not self.job:
                 source=desk.text.get('1.0','end-1c').strip()
-                if script_input(source):self.text.insert('1.0',source)
+                if source:self.text.insert('1.0',source)
         elif self.job and (self.job/'剧情草稿.json').is_file():
             try:self.restore()
             except Exception as e:messagebox.showerror('读取草稿失败',str(e),parent=w)
         elif not self.job:
             source=desk.text.get('1.0','end-1c').strip()
-            if script_input(source):self.text.insert('1.0',source)
+            if source:self.text.insert('1.0',source)
         self.refresh();self.text.focus_set();self.initial=self.data()
         self.win.protocol('WM_DELETE_WINDOW',self.close)
 
@@ -456,6 +456,12 @@ class Writer:
         p.config(state='disabled')
 
     def sample(self):
+        if not (JOBS/'你的新帽子/日常参考/A.png').is_file():
+            if not self.text.get('1.0','end-1c').strip():
+                self.text.insert('1.0','@图1 轻轻点头，望向窗外。')
+                self.refresh()
+            self.tip.set('请选一张自己的角色图。选同框图直接开拍，可用原图做单镜静帧预演。')
+            return
         if (any(self.paths) or self.materials or self.text.get('1.0','end-1c').strip()) and not messagebox.askyesno('试写示例','用示例替换当前输入？已保存的作品不变。',parent=self.win):return
         for kind in list(self.materials):self.remove_material(kind)
         self.director={};self.director_draft=None;self.mode.current(1);self.look.set('日常可爱');self.title.set('你的新帽子');self.scene.set('');self.choose(1,None);self.choose(0,JOBS/'你的新帽子/日常参考/A.png')
