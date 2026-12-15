@@ -5,7 +5,7 @@ from engines import check_plan,checkpoint,engine,fingerprint,read,save
 from studio import JOBS,single_job
 from edit import assemble,FF,run
 from gallery import gallery
-from render import video,node,fingerprint_file,render,submit,cache_key,cut_image,bind_cut
+from render import video,node,fingerprint_file,render,submit,cache_key,cut_image,bind_cut,bind_speech
 
 SIZE=(960,544)
 NATIVE_HD='原生768p'
@@ -57,6 +57,9 @@ def shot_graph(job,mode,i,shot,*,input_dir=None):
     base=job/'视频'/f'{stem}.mp4' if mode==MODES[1] else None
     if mode==FULL_HD:base=native_source(job,i,shot)
     graph=generate(shot,i,f'{stem}.png',f'{stem}.mp4' if base else None,2,size=SIZES[mode])
+    guide=bind_speech(graph,job,shot,i)
+    if guide is not None and input_dir is not None:
+        (input_dir/graph['81']['inputs']['audio']).write_bytes(guide)
     if shot.get('chain'):
         previous=check_plan(read(job/'分镜.json'))['shots'][i-2]
         folder=job/'高分采样'/mode/'视频'
@@ -129,7 +132,7 @@ def produce(job,mode,note=print,*,only=None):
                 # 高分视频独立进程禁用锁页，给 32 GB 内存的系统留出余量。
                 if not instance:instance=stack.enter_context(engine(dest,'视频',note,disable_pinned=mode in (NATIVE_HD,FULL_HD)))
                 work=instance[1]
-                if shot.get('chain'):
+                if shot.get('chain') or shot.get('guide_speech'):
                     g,new_key,ref,base=shot_graph(job,mode,i,shot,input_dir=work/'input')
                     if new_key!=key:raise ValueError('前镜或参考图已改变，请重新生成。')
                 shutil.copyfile(ref,work/'input'/ref.name)

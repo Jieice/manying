@@ -10,10 +10,13 @@ from engines import PRESETS, check_plan, clip_range, save, read
 from studio import project, JOBS
 from daily import photo
 from drafts import Autosave, Draft
+from direction import motion_key, motion_notes, motion_source, valid_motion
 from direction import bind_roles, role_labels, speech_action, display_action, ANGLE, FACING, CAMERA, SPEECH, dialogue, direction, frame_direction, view_for, TURN, CUTS, split_cut, pair_direction
 
 MODES=('按场景重画首帧','同框图直接开拍')
-SCENES={'古镇雨巷':'雨后古镇的青石小巷，黄昏时分，暖色灯笼从右后方照亮人物，地面有浅浅的积水反光。',
+LIVING_ROOM='真实摄影的客厅，前景是圆形编织地毯，左后方布沙发，右后方落地窗和白纱帘。低角度暖阳从右后方透进来，地毯上投影朝左前方延伸，背景柔和虚化。'
+SCENES={'窗边客厅':LIVING_ROOM,
+        '古镇雨巷':'雨后古镇的青石小巷，黄昏时分，暖色灯笼从右后方照亮人物，地面有浅浅的积水反光。',
         '秋日公园':'秋日公园的木长椅旁，金黄银杏树在远处虚化，午后暖阳透过枝叶，柔和逆光。',
         '驿站雨夜':'雨夜古驿站的木檐下，右后方一盏昏黄灯笼，冷青色细雨和屋瓦在背景中虚化。'}
 SCENE=re.compile(r'^(?:场景|环境|全局|画面)\s*[:：]\s*(.+)$')
@@ -58,6 +61,7 @@ def parse(data):
     scene=bind_roles(scene,refs,tags,names)
     cast=[(bind_roles(desc.strip(),refs,tags,names) or label) if label else '' for desc,label in zip(data['descs'],labels)]
     angles=['','']
+    motions=data.get('director',{}).get('motions',{})
     for no,line in body:
         try:
             for before,spoken,after in dialogue(line,refs):
@@ -66,7 +70,8 @@ def parse(data):
                     if len(matches)>1:raise ValueError('每镜只能指定一个'+key+'。')
                     return bind_roles(matches[0],refs,tags,names) if matches else ''
                 lens,still=cue('摄影'),cue('构图')
-                before=re.sub('【(?:摄影|构图)[:：][^】]+】','',before)
+                motion=cue('动态')
+                before=re.sub('【(?:摄影|构图|动态)[:：][^】]+】','',before)
                 before,cut=split_cut(before)
                 linked=bool(shots) and not cut
                 if not linked:angles=['','']
@@ -140,6 +145,12 @@ def parse(data):
                 if data.get('pace') and line_type==QUIET and not linked:shot['frames']=sample_length(act,turn)
                 if line_type==QUIET:shot['ambience']=0
                 if camera:shot['camera']=camera
+                if spoken:
+                    motion=motion or motions.get(motion_source(shot),'')
+                if motion and spoken:
+                    if not valid_motion(motion):raise ValueError('动态描述只接受英文动作。')
+                    shot['motion_en']=motion
+                    shot['motion_key']=motion_key(shot)
                 if mode=='compose':
                     if not direct and data.get('clean_ref',True):shot['clean_ref']=True
                     for i,views in enumerate(data.get('views',[])[:2]):
@@ -150,7 +161,10 @@ def parse(data):
                             shot['profile' if i==0 else 'profile_B']=True
                 shots.append(shot);entries.append((no,names['AB'.index(talker)] if talker else '',act,spoken))
         except ValueError as e:raise ValueError(f'第 {no} 行，{e}') from e
-    plan=check_plan(dict(story_input=True,title=data['title'] or '我的短片',style='保持参考图中的角色造型与配色，人物和背景使用一致的光源和画风。',look=data['look'],shots=shots))
+    style='保持参考图中的角色造型与配色，人物和背景使用一致的光源和画风。'
+    if data['look']=='日常可爱' and not direct:
+        style='只有人物保持手绘二维线条和色块。环境和道具是真实摄影材质。人物暗部受环境光着色，轮廓受主光照亮，人物和道具落在同一平面，接触处阴影最深，投影方向一致。'
+    plan=check_plan(dict(story_input=True,title=data['title'] or '我的短片',style=style,look=data['look'],shots=shots))
     plan['material_images']=[kind for kind in ('场景','道具') if additions.get(kind,{}).get('path')]
     if not has_scene and not direct:plan['auto_scene']=True
     return plan,entries,scene
@@ -215,15 +229,17 @@ class Writer:
     def __init__(self,desk,initial_card=None,*,draft=None):
         self.desk=desk;self.win=w=tk.Toplevel(desk.root);w.title('写剧情    ·    漫影助手');w.transient(desk.root);w.grab_set()
         w.geometry(f'{min(1060,w.winfo_screenwidth()-40)}x{min(720,w.winfo_screenheight()-90)}');w.minsize(900,620)
-        paper='#f4f7f6'
+        compact=not desk.classic
+        paper='#ffffff' if compact else '#f4f7f6'
         w.configure(bg=paper);self.paths=['',''];self.thumbs=[];self.names=[];self.descs=[];self.picks=[];self.pending=None
         self.library=assets(STILLS,'png');self.job=desk.job;self.materials={};self.chips={};self.views=[{},{}]
-        header=tk.Frame(w,bg='#142f38',padx=18,pady=12);header.pack(fill='x')
-        tk.Label(header,text='写剧情',font=('Microsoft YaHei UI',-23,'bold'),fg='white',bg='#142f38').pack(side='left')
-        tk.Label(header,text='片名',fg='white',bg='#142f38').pack(side='left',padx=(24,0))
+        header=tk.Frame(w,bg=paper if compact else '#142f38',padx=18,pady=12);header.pack(fill='x')
+        ink='#142f38' if compact else 'white'
+        tk.Label(header,text='写剧情',font=('Microsoft YaHei UI',-21,'bold'),fg=ink,bg=header['bg']).pack(side='left')
+        tk.Label(header,text='片名',fg=ink,bg=header['bg']).pack(side='left',padx=(24,0))
         self.title=tk.StringVar(w);ttk.Entry(header,textvariable=self.title,width=13).pack(side='left',padx=8)
         self.look=ttk.Combobox(header,state='readonly',values=PRESETS,width=10);self.look.current(0);self.look.pack(side='left')
-        ttk.Button(header,text='试写示例',command=self.sample).pack(side='right')
+        if not compact:ttk.Button(header,text='试写示例',command=self.sample).pack(side='right')
         self.mode=ttk.Combobox(header,state='readonly',values=MODES,width=16);self.mode.current(0);self.mode.pack(side='right',padx=8)
         self.mode.bind('<<ComboboxSelected>>',self.review_mode)
         menu=ttk.Menubutton(header,text='镜头安排');menu.pack(side='right')
@@ -250,7 +266,8 @@ class Writer:
         tk.Checkbutton(side,text='显示完整构图和动作',variable=self.detail,command=self.refresh,bg='#e2ebe8',fg='#315654').pack(anchor='w')
         left=tk.Frame(w,bg=paper,padx=16,pady=10);left.pack(fill='both',expand=True);left.columnconfigure(0,weight=1);left.rowconfigure(7,weight=1)
         def label(row,t):tk.Label(left,text=t,bg=paper,fg='#142f38',anchor='w',font=('Microsoft YaHei UI',-16,'bold')).grid(row=row,column=0,sticky='ew',pady=(7,4))
-        label(0,'1    选人物图，填名字和外貌。')
+        label(0,'出镜人物' if compact else '1    选人物图，填名字和外貌。')
+        specifics=[]
         self.cast_button=ttk.Button(left,text='＋ 添加人物',command=self.more_people)
         self.cast_button.grid(row=0,column=0,sticky='e')
         for i in range(2):
@@ -267,14 +284,23 @@ class Writer:
             pick=ttk.Combobox(f,values=['清除图片']+list(self.library),state='readonly',width=15);pick.set('从基准图库选择');pick.grid(row=1,column=2,sticky='ew',padx=3,pady=(4,0));self.picks.append(pick)
             pick.bind('<<ComboboxSelected>>',lambda e,k=i:self.choose(k,self.library.get(self.picks[k].get())))
             ttk.Button(f,text='人物库',width=7,command=lambda k=i:self.library_pick('人物',k)).grid(row=1,column=3,pady=(4,0))
-        self.scene=tk.StringVar(w);label(3,'2    故事发生在哪里？可以留空，或点「选地点」。')
+            if compact:
+                for child in f.grid_slaves(row=1):
+                    if isinstance(child,ttk.Button):
+                        child.grid(row=0,column=3 if child['text']=='选图' else 4,padx=4,pady=0)
+                specifics.extend([field,pick])
+                f.columnconfigure(1,weight=1)
+                field.grid_configure(row=1,column=1)
+                pick.grid_configure(row=1,column=2,columnspan=3)
+                field.grid_remove();pick.grid_remove()
+        self.scene=tk.StringVar(w);label(3,'场景' if compact else '2    故事发生在哪里？可以留空，或点「选地点」。')
         place=tk.Frame(left,bg=paper);place.grid(row=4,column=0,sticky='ew',pady=3);place.columnconfigure(0,weight=1)
         ttk.Entry(place,textvariable=self.scene,width=14).grid(row=0,column=0,sticky='ew',padx=(0,4))
         for col,kind in enumerate(('场景','道具'),1):
             ttk.Button(place,text=kind+'库',width=7,command=lambda k=kind:self.library_pick(k)).grid(row=0,column=col,padx=2)
             chip=tk.Button(place,bg='#daf2e9',fg='#006957',relief='flat',command=lambda k=kind:self.remove_material(k))
             self.chips[kind]=chip
-        label(5,'3    点名字，写动作，再点「加台词」。每行一个镜头。')
+        label(5,'剧情' if compact else '3    点名字，写动作，再点「加台词」。每行一个镜头。')
         tools=tk.Frame(left,bg=paper);tools.grid(row=6,column=0,sticky='ew',pady=4)
         def shortcut(text,command):
             b=tk.Button(tools,text=text,command=command,relief='flat',bd=0,padx=10,pady=5,bg='#d8ede8',fg='#07695f',cursor='hand2',font=('Microsoft YaHei UI',-15,'bold'))
@@ -297,9 +323,25 @@ class Writer:
         self.place_menu=ttk.Menubutton(place,text='选地点',width=7)
         self.place_menu.grid(row=0,column=3,padx=2)
         places=tk.Menu(self.place_menu,tearoff=False);self.place_menu.config(menu=places)
-        for label,value in SCENES.items():places.add_command(label=label,command=lambda v=value:self.scene.set(v))
+        def place_scene(value):
+            if value==LIVING_ROOM:self.look.set('日常可爱')
+            self.scene.set(value)
+        for label,value in SCENES.items():places.add_command(label=label,command=lambda v=value:place_scene(v))
         self.pace=tk.BooleanVar(w,value=False)
         self.options.add_checkbutton(label='样片节奏',variable=self.pace,command=self.refresh)
+        if compact:
+            self.text.configure(bg='#f6f8f9',fg='#1b2429')
+            self.details_shown=tk.BooleanVar(w)
+            def toggle_details():
+                for widget in specifics:
+                    if self.details_shown.get():widget.grid()
+                    else:widget.grid_remove()
+            self.options.add_separator()
+            self.options.add_checkbutton(label='外貌和基准图库',variable=self.details_shown,command=toggle_details)
+            self.options.add_command(label='试写示例',command=self.sample)
+            for child in side.winfo_children():
+                child.configure(bg='#f6f8f9')
+            side.configure(bg='#f6f8f9')
         self.look.bind('<<ComboboxSelected>>',self.refresh)
         for field in self.names+self.descs+[self.scene,self.title]:field.trace_add('write',self.schedule)
         self.title.set('我的短片')
@@ -397,7 +439,16 @@ class Writer:
         for i,a in enumerate(data.get('extras',[]),2):
             views={v:image_path(a['views'][v] if local else True,f'C{i}{v}') for v in ANGLE if v in a['views']}
             self.extras.append(dict(a,path=image_path(a['path'],f'C{i}'),views={v:p for v,p in views.items() if p}))
-        self.scene.set(data['scene']);self.text.insert('1.0',data['script']);self.motion.set(data['motion'])
+        script=data['script']
+        # 早期试拍稿把英文动作写在摄影标签之前，只在打开编辑器时迁移。
+        if '【动态：' in script:
+            try:
+                notes=motion_notes(parse(data)[0])
+            except ValueError:pass
+            else:
+                self.director=dict(self.director,motions=notes)
+                script=re.sub(r'(?m)^((?:【切镜】)?【说话人：[^】]+】)【动态：[^】]+】(?=【摄影：)',r'\1',script)
+        self.scene.set(data['scene']);self.text.insert('1.0',script);self.motion.set(data['motion'])
         self.clean.set(data.get('clean_ref',True))
         self.pace.set(data.get('pace',False))
         if not local:self.go.config(text='另存为新作品')
@@ -639,4 +690,5 @@ class Writer:
         except Exception as e:messagebox.showerror('检查剧情',str(e),parent=self.win);return
         if self.pending:self.win.after_cancel(self.pending)
         if self.autosave.flush():self.autosave.finish()
-        self.win.destroy();self.desk.load_job(job);self.desk.say('剧情已保存。可直接生成动态成片，或先预演检查构图。再点「写剧情」可修改原稿并另存。')
+        self.win.destroy();self.desk.load_job(job,created=not self.desk.job and not self.restored and not self.novel)
+        self.desk.say('剧情已保存。可直接生成动态成片，或先预演检查构图。')

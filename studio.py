@@ -58,6 +58,19 @@ def single_job():
             msvcrt.locking(lock.fileno(),msvcrt.LK_UNLCK,1)
 
 
+def store_plan(job, baseline, updated, pending=None):
+    file = job/'分镜.json'
+    with single_job():
+        if read(file) != baseline:
+            raise ValueError('其他窗口已修改分镜。请保留你的改动，重新打开作品后再编辑。')
+        if pending:
+            from materials import save_shot_images
+            save_shot_images(job, updated['shots'], pending)
+        if updated != baseline:
+            save(job/'上次分镜.json', baseline)
+            save(file, updated)
+
+
 def canvas(job):
     plan=check_plan(read(job/'分镜.json'))
     presets=COMFY/'user/default/workflows'
@@ -93,6 +106,8 @@ def canvas(job):
             nodes[101]['widgets_values'][0]=f'第 {num} 镜连拍。完成动态成片后上传 {name} 和 首帧/{num:02}.png。'+shot['action']
         if shot.get('motion_repair'):
             nodes[101]['widgets_values'][0]+='\n该模板未挂动作 LoRA。实际生成的完整参数请看运行记录中的 api.json。'
+        if shot.get('guide_speech'):
+            nodes[101]['widgets_values'][0]+='\n本镜已选预演人声引导。此画布未接入声音，请用运行记录中的 api.json 和 input 文件夹里的对应音频。'
         save(out/f'{num:02}.json',wf)
 
 

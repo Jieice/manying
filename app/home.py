@@ -367,6 +367,9 @@ class Home:
         if not archived:button(buttons,'归档',lambda:choose(archive=True)).pack(side='left')
         box.bind('<Return>',choose);box.bind('<Double-Button-1>',choose);box.focus_set()
 
+    def prepare(self):
+        return True
+
     def replace_ok(self):
         if self.desk.job:return True
         if self.visible() and self.page=='novel' and self.editor and self.editor.edit_modified():self.sync_editor()

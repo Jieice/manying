@@ -11,6 +11,7 @@
 !/app/*.py
 !/app/voice.ps1
 !/app/screening.html
+!/app/ui-icons.png
 !/app/workflows/
 !/app/workflows/*.json
 !/tests/

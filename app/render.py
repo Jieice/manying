@@ -5,7 +5,7 @@ import time
 import contextlib
 import io
 import hashlib
-from engines import clip_range
+from engines import source_range
 from PIL import Image, ImageOps
 from engines import checkpoint, ROOT, api, engine, fingerprint, read, save, check_plan
 from config import MOTION_LORA
@@ -122,6 +122,9 @@ def picture(plan,shot,num,reference,second=False):
             graph[node_id]=node('LoadImage',image=f'material_{slot}.png')
             inputs[f'images.image_{slot}']=[node_id,0]
             instruction=material_guide(kind,shot.get('cast_b'),second)
+            if kind=='前镜构图' and '|' in (shot.get('motion_en') or ''):
+                instruction=('沿用同一场景、光线、人物大小和道具外形。手势、姿态、道具状态只按本镜结束构图绘制，'
+                             '不要复刻上一张图中的动作。'+('两人左右顺序与外观不变' if shot.get('cast_b') else '人物外观以<image1>为准'))
             inputs['prompt']+=f' 对<image{slot}>{instruction}。'
     if mode in ('consistent','scene'):
         if not reference or second:raise ValueError('续镜和原位微调需要一张参考图。')
@@ -163,17 +166,44 @@ def video(shot,num,reference):
             if b:performance+=' The other character listens silently and reacts without speaking.'
         performance=cast+' '+performance
     camera=shot.get('camera','')
+    action=shot['action']
+    translated=False
+    if speech:
+        from direction import motion_key,valid_motion
+        motion=shot.get('motion_en')
+        translated=valid_motion(motion) and shot.get('motion_key')==motion_key(shot)
+        if translated:
+            beats=[part.strip() for part in motion.split('|')]
+            action=beats[0]
+            if len(beats)>1:
+                delivery='exclaims' if shot['line'].rstrip().endswith(('!','！')) else 'says'
+                if len(beats)==3:
+                    action+=' '+beats[1].rstrip('. ')+'.'
+                    performance=performance.replace('says softly in clear natural Mandarin',delivery+' at that same moment in clear natural Mandarin',1)
+                    performance+=' '+beats[2].rstrip('. ')+'. The speaker’s lips stay closed for the rest of the shot.'
+                else:
+                    # 旧作品只有一个分隔符，保留已生成镜头的缓存键。
+                    performance=performance.replace('says softly in clear natural Mandarin',delivery+' immediately in clear natural Mandarin',1)
+                    if beats[1]:performance+=' After the line, '+beats[1]
+        elif camera:
+            for prefix in ('镜头，','结束时，'):
+                if action.startswith(prefix+camera+'。'):
+                    action='Camera: '+camera.replace('固定镜头','fixed camera').replace('镜头','camera')+'. '+action[len(prefix+camera+'。'):]
+                    break
+        if translated or camera:
+            performance+=' Speak only the dialogue marked above, once. No narration, no other words or voices.'
     if '第一人称' in camera:
         performance+=' Continuous first-person POV from the unseen observer. Do not show the observer. If a hand is described, it enters from the lower edge, attached to the observer.'
     elif '第三人称' in camera:performance+=' External third-person camera, no observer limbs in the foreground.'
     if shot.get('scene_description'):
-        performance+=' Keep the setting and background continuous from the first frame. '+shot['scene_description']
+        performance+=' Keep the setting and background continuous from the first frame. '
+        if not translated:performance+=shot['scene_description']
     if shot.get('motion_repair'):
         g['55']=node('LoraLoaderModelOnly',model=['50',0],lora_name=LORAS['motion'][0].name,strength_model=.9)
         g['42']['inputs']['model']=['55',0]
     prompt=('For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\n'
             'integrated_multimodal_description: [Shot 1] Single continuous cinematic 2D animated shot. Preserve the exact first frame art style, identity, clothing, props and lighting. '
-            f'{shot["action"]} {performance} No scene cuts, no text, no subtitles, no music.\n\n'
+            f'{action} {performance} No scene cuts, no text, no subtitles, no music.\n\n'
             f'overall_soundscape: {sound}\n\nnon_diegetic_music: N/A')
     if shot.get('look') in LOOKS:
         prompt=prompt.replace('cinematic 2D animated shot',LOOKS[shot['look']][1])
@@ -186,9 +216,40 @@ def video(shot,num,reference):
     return g
 
 
+def bind_speech(graph,job,shot,num):
+    """按原片时间轴送入人声条件，输出仍取模型生成的音轨。"""
+    if not shot.get('guide_speech'):return None
+    import wave
+    import numpy as np
+    from edit import RATE,sound,tempo
+    from engines import clip_range
+    first,count=clip_range(shot)
+    span=source_range(shot)[1]
+    voice,_,_=sound(job,shot,f'{num:02}',True,count,first)
+    if count!=span:voice=tempo(voice,count/span)
+    # 变速只作用于成片，反向换算后把剪掉的前后段留静音。
+    block=RATE//24
+    pcm=np.zeros((graph['16']['inputs']['length']*block,2),dtype='<i2')
+    size=min(len(voice),span*block)
+    pcm[first*block:first*block+size]=np.clip(voice[:size],-.95,.95)*32767
+    buffer=io.BytesIO()
+    with wave.open(buffer,'wb') as out:
+        out.setparams((2,2,RATE,0,'NONE','not compressed'))
+        out.writeframes(pcm.tobytes())
+    data=buffer.getvalue()
+    name='speech_'+hashlib.sha256(data).hexdigest()+'.wav'
+    graph['81']=node('LoadAudio',audio=name)
+    graph['82']=node('MiniMaxH3AddGuide',positive=['16',0],latent=['16',1],
+                     audio_vae=['13',0],audio=['81',0],frame_idx=0)
+    graph['33']['inputs']['conditioning']=['82',0]
+    # 普通档对白本来用全注意力，不让新增的音频条件触发稀疏切换。
+    graph['53']['inputs']['min_tokens']=262144
+    return data
+
+
 def cut_image(folder,previous,num):
     import av
-    first,length=clip_range(previous)
+    first,length=source_range(previous)
     clip=folder/f'{num-1:02}.mp4'
     if not clip.is_file():raise ValueError(f'第 {num} 镜需要前一镜视频，请先完成前镜。')
     with av.open(str(clip)) as container:
@@ -321,6 +382,7 @@ def render(job,stage,note=print,update=None,verify_only=False,*,only=None):
             if src and not src.is_file():
                 raise ValueError(f'缺少首帧或参考图 {src.name}，请检查图片并重新预演。')
             cut=None
+            guide=None if is_image else bind_speech(g,job,shot,num)
             if not is_image and shot.get('chain'):
                 cut=cut_image(folder,plan['shots'][num-2],num)
                 bind_cut(g,cut)
@@ -344,6 +406,9 @@ def render(job,stage,note=print,update=None,verify_only=False,*,only=None):
             else:
                 if not instance:
                     instance=stack.enter_context(engine(job,stage,note))
+                if guide is not None:
+                    (instance[1]/'input'/g['81']['inputs']['audio']).write_bytes(guide)
+                    note(f'视频 {stem} 使用预演人声引导，成片保留生成的原声')
                 if src:
                     refname=f'ref_{stem}_{key}.png'
                     shutil.copyfile(src,instance[1]/'input'/refname)

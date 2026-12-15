@@ -3,10 +3,9 @@ import os
 import re
 import wave
 import tempfile
-import numpy as np
 import subprocess as sp
 from pathlib import Path
-from engines import ROOT, HIDE, read,save, check_plan, checkpoint, clip_range
+from engines import ROOT, HIDE, read,save, check_plan, checkpoint, clip_range, source_range
 from actors import prepare,QUIET,own_audio,SYSTEM
 
 PS=Path(os.environ['WINDIR'])/'System32/WindowsPowerShell/v1.0/powershell.exe'
@@ -64,11 +63,14 @@ RATE=48000
 
 
 def samples(path,job,seconds=30):
+    # 桌面启动也会导入本模块，等到处理音频再加载 NumPy。
+    import numpy as np
     data=run([FF,'-nostdin','-v','error','-i',path,'-vn','-f','f32le','-ar',str(RATE),'-ac','2','-t',str(seconds),'pipe:1'],job)
     return np.frombuffer(data,dtype='<f4').reshape(-1,2)
 
 
 def dialogue_window(audio):
+    import numpy as np
     # 以整段原声估计范围，避免改变入点后把同一段环境声当成对白。
     block=RATE//24
     count=len(audio)//block
@@ -83,18 +85,43 @@ def dialogue_window(audio):
     return max(0,int(active[0])-3),min(count,int(active[-1])+1+4)
 
 
+def tempo(voice,speed):
+    import numpy as np
+    data=sp.run([FF,'-v','error','-f','f32le','-ar',str(RATE),'-ac','2','-i','pipe:0','-af',f'atempo={speed}','-f','f32le','pipe:1'],input=voice.tobytes(),stdout=sp.PIPE,stderr=sp.PIPE,check=True,creationflags=HIDE,timeout=45)
+    return np.frombuffer(data.stdout,dtype='<f4').reshape(-1,2)
+
+
 def sound(job,shot,num,preview,frames,first=0,take=None,*,audio_root=None,stems=None):
+    import numpy as np
     size=frames*(RATE//24)
     pcm=np.zeros((size,2),dtype=np.float32)
     native=shot.get('voice')=='对白' and not preview
+    pair=None
+    span=source_range(shot)[1] if native and shot.get('fit_dialogue') else frames
     level=1.0 if native else min(1.0,float(shot.get('ambience',0.09)))
     if not preview and level>0:
         pos=first*(RATE//24)
         src=(audio_root or job)/'视频'/f'{num}.mp4'
         audio=samples(src,job)
-        bed=audio[pos:pos+size]
+        if native and shot.get('caption_timing'):
+            from render import fingerprint_file
+            key=fingerprint_file(src)
+            pair=shot['caption_timing'].get(key)
+            if pair and key in shot.get('isolate_audio',[]):
+                # 先在未剪原声上选段，再跟随画面变速，避免第二句漏入分轨。
+                a,b=[min(len(audio),f*(RATE//24)) for f in pair]
+                audio=audio.copy()
+                audio[:a]=0
+                audio[b:]=0
+                fade_len=min(RATE//24,(b-a)//2)
+                if fade_len:
+                    ramp=np.linspace(0,1,fade_len)[:,None]
+                    audio[a:a+fade_len]*=ramp
+                    audio[b-fade_len:b]*=ramp[::-1]
+        bed=audio[pos:pos+span*(RATE//24)]
         if not len(bed):
             raise ValueError(f'镜头 {num} 没有可用原声')
+        if span!=frames:bed=tempo(bed,span/frames)[:size]
         pcm[:len(bed)]=bed*level
         fade=np.linspace(0,1,int(0.13*RATE))[:,None]
         pcm[:len(fade)]*=fade
@@ -102,16 +129,12 @@ def sound(job,shot,num,preview,frames,first=0,take=None,*,audio_root=None,stems=
     if stems is not None:stems['原声' if native else '环境声']=pcm.copy()
     if native:
         # 时间点跟随原声文件，而不是成片画幅。二采保留原声，因此可以共用校时。
-        pair=None
-        if shot.get('caption_timing'):
-            from render import fingerprint_file
-            pair=shot['caption_timing'].get(fingerprint_file(src))
         if not pair and shot.get('role_names'):
             pair=dialogue_window(audio)
         if pair:
-            start=max(pair[0]-first,0);end=min(pair[1]-first,frames)
+            start=max(pair[0]-first,0);end=min(pair[1]-first,span)
             if start>=end:return pcm,None,None
-            return pcm,start/24,end/24
+            return pcm,start*frames/span/24,end*frames/span/24
         pad=min(.32,size/RATE/5)
         return pcm,pad,size/RATE-pad
     if shot.get('voice')==QUIET:return pcm,0,0
@@ -124,9 +147,7 @@ def sound(job,shot,num,preview,frames,first=0,take=None,*,audio_root=None,stems=
     speed=len(voice)/(size-2*int(.17*RATE))
     if speed>1.35:
         raise ValueError(f'第 {num} 镜旁白长 {len(voice)/RATE:.1f} 秒，请拆句或缩短台词，已保留已生成素材。')
-    if speed>1:
-        data=sp.run([FF,'-v','error','-f','f32le','-ar',str(RATE),'-ac','2','-i','pipe:0','-af',f'atempo={speed}','-f','f32le','pipe:1'],input=voice.tobytes(),stdout=sp.PIPE,stderr=sp.PIPE,check=True,creationflags=HIDE,timeout=45)
-        voice=np.frombuffer(data.stdout,dtype='<f4').reshape(-1,2)
+    if speed>1:voice=tempo(voice,speed)
     if len(voice)>size:
         raise ValueError(f'镜头 {num} 配音过长')
     offset=min(round(RATE*float(shot.get('voice_at',.5))),size-len(voice)) if 'voice_at' in shot else min(RATE//2,(size-len(voice))//2)
@@ -149,11 +170,12 @@ def picture_filters(shots,geometry,preview,folder,size,args,scratch):
     for i,shot in enumerate(shots):
         first,frames=clip_range(shot)
         if preview:first=0
-        graph=f'[{i}:v]{geometry}setsar=1,fps=24,trim=start_frame={first}:end_frame={first+frames},setpts=PTS-STARTPTS,format=yuv420p'
+        span=frames if preview else source_range(shot)[1]
+        graph=f'[{i}:v]{geometry}setsar=1,fps=24,trim=start_frame={first}:end_frame={first+span},setpts=PTS-STARTPTS,format=yuv420p'
         if not preview and connects(shot):
             checkpoint()
             path=scratch/f'{i}.yuv'
-            bridge(folder/f'{i:02}.mp4',folder/f'{i+1:02}.mp4',sum(clip_range(shots[i-1]))-1,size,geometry,path)
+            bridge(folder/f'{i:02}.mp4',folder/f'{i+1:02}.mp4',sum(source_range(shots[i-1]))-1,size,geometry,path)
             color=json.loads(run([PROBE,'-v','error','-select_streams','v:0','-of','json','-show_entries','stream=color_space,color_range',folder/f'{i:02}.mp4'],folder))['streams'][0]
             for key,flag in [('color_space','-colorspace'),('color_range','-color_range')]:
                 if key in color:args.extend([flag,color[key]])
@@ -161,11 +183,15 @@ def picture_filters(shots,geometry,preview,folder,size,args,scratch):
             filters.append(graph+f'[raw{i}]')
             graph=f"[raw{i}][{index}:v]blend=all_expr=B:enable='lt(t,0.25)'"
             index+=1
+        if span!=frames:
+            # 先做原片接拍，再缩放时间戳。用细时基避免取整丢掉首帧。
+            graph+=f',settb=1/24000,setpts=PTS*{frames}/{span},fps=24:round=near,trim=end_frame={frames}'
         filters.append(graph+f'[v{i+1}]')
     return filters,index
 
 
 def assemble(job,preview=False,note=print,*,output=None,keep_audio=False,output_size=(960,544),source_hd=None,draft=None):
+    import numpy as np
     dest=draft.folder if draft else output or job
     videos=(output or job)/'视频'
     if output and preview:raise ValueError('高分版只用于动态成片。')
@@ -218,6 +244,7 @@ def assemble(job,preview=False,note=print,*,output=None,keep_audio=False,output_
             ass+=f'Dialogue: 0,{timestamp(tin,True)},{timestamp(tout,True)},Default,,0,0,0,,{{\\fad(90,90)}}{literal}\n'
         row=dict(shot=num,source_frame=first,start_frame=total,frames=frames,caption_in=tin if line else None,caption_out=tout if line else None,speaker=shot.get('speaker'),voice=shot.get('voice','旁白'))
         if row['voice']=='对白':
+            if not preview and shot.get('fit_dialogue'):row['source_frames']=source_range(shot)[1]
             row['talker']=shot.get('talker','')
             row['speaker']=('指定旁白' if own_audio(job,num) else SYSTEM) if preview else '视频原声'
         edits.append(row)

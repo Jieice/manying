@@ -166,7 +166,18 @@ def clip_range(shot):
     length=shot.get('frames') or (full-first)
     if type(first)!=int or type(length)!=int or first<0 or length<12 or first+length>full:
         raise ValueError(f'入点和时长必须在原片 {full} 帧内，至少保留 12 帧。')
+    if shot.get('fit_dialogue'):
+        if shot.get('voice')!='对白' or first:
+            raise ValueError('对白整段变速仅适用于原生对白，请将入点设为 0。')
+        if full/length>1.35:
+            raise ValueError('对白变速超过 1.35 倍，请至少保留 118 帧。')
     return first,length
+
+
+def source_range(shot):
+    # 变速只缩短成片时间，接拍取的是实际使用的原片末帧。
+    first,length=clip_range(shot)
+    return first,158 if shot.get('fit_dialogue') else length
 
 
 def check_plan(plan):
@@ -188,6 +199,8 @@ def check_plan(plan):
             if shot.get('chain') and i>1 and ids!=plan['shots'][i-2].get('actors'):
                 raise ValueError(f'第 {i} 镜更换了出镜人物，需要切镜。')
         if shot.get('voice')==QUIET:shot['line']=''
+        if type(shot.get('guide_speech',False))!=bool or (shot.get('guide_speech') and shot.get('voice')!='对白'):
+            raise ValueError(f'第 {i} 镜仅对白可启用预演人声引导。')
         if shot.get('voice','旁白') not in TYPES or not isinstance(shot.get('line'),str) or len(shot['line'])>32 or (shot.get('voice')!=QUIET and not shot['line'].strip()):
             raise ValueError(f'第 {i} 镜请填写 1 至 32 字台词，或选无台词。')
         if not all(isinstance(shot.get(k,''),str) for k in ('asset','speaker','sound')):raise ValueError(f'第 {i} 镜资产或声音格式不正确。')
@@ -205,6 +218,9 @@ def check_plan(plan):
         if not isinstance(timing,dict) or any(not isinstance(pair,list) or len(pair)!=2 or
                 not all(type(v)==int for v in pair) or not 0<=pair[0]<pair[1]<=158 for pair in timing.values()):
             raise ValueError(f'第 {i} 镜对白字幕范围不正确，使用原片帧号，结束帧不含在内。')
+        selected=shot.get('isolate_audio',[])
+        if not isinstance(selected,list) or any(not isinstance(k,str) or k not in timing for k in selected):
+            raise ValueError(f'第 {i} 镜保留原声需要指定对应视频的对白字幕范围。')
         try:clip_range(shot)
         except (ValueError,TypeError) as e:raise ValueError(f'第 {i} 镜剪辑范围有误，{e}') from e
         if type(shot.get('ref',0))!=int or shot.get('ref',0) not in range(i):

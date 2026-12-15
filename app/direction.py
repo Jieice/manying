@@ -51,6 +51,29 @@ def dialogue(text,refs):
         offset=end
 
 
+def valid_motion(text):
+    if not isinstance(text,str) or text.count('|')>2:return False
+    if text.count('|')==2 and not all(re.search('[a-zA-Z]',part) for part in text.split('|')):return False
+    text=text.replace('|',' ')
+    return (re.fullmatch(r"[a-zA-Z0-9 ,.;!?()'\-]+",text) is not None
+            and re.search(r'[a-zA-Z]',text) is not None
+            and not re.search(r"\b(says?|saying|said|speaks?|speaking|dialogue|narrat\w*|voiceover)\b|(?<![A-Za-z])'|(?<!s)'(?![A-Za-z])",text,re.I))
+
+
+def motion_key(shot):
+    from engines import fingerprint
+    return fingerprint([shot.get(key,'') for key in ('action','camera','talker','voice','line')])
+
+
+def motion_source(shot):
+    from engines import fingerprint
+    return fingerprint([motion_key(shot),shot['frame'],shot['role_names']])
+
+
+def motion_notes(plan):
+    return {motion_source(s):s['motion_en'] for s in plan['shots'] if s.get('motion_en')}
+
+
 def role_labels(names):
     return ('左侧角色','右侧角色') if names[1] else ('参考图中的角色','')
 

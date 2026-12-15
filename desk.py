@@ -20,8 +20,8 @@ from tkinter.scrolledtext import ScrolledText
 from PIL import Image, ImageTk
 from engines import ROOT, STOP, read, save, check_plan
 from actors import voice_files,LIB,STILLS,SPEECH,assets,TYPES,SYSTEM,QUIET
-from engines import PRESETS,clip_range
-from studio import JOBS, project, source_text, work
+from engines import PRESETS,clip_range,source_range
+from studio import JOBS, project, source_text, work, store_plan
 from daily import Daily, NAMES
 from render import fingerprint_file,actor_files
 from resample import MODES, NATIVE_HD, FULL_HD, SIZES, produce
@@ -30,7 +30,8 @@ from config import PROJECTS
 PAPER='#f3f1eb'; INK='#162732'; MUTED='#506374'; TEAL='#086e69'
 PANEL='#e6ebe8'; BORDER='#d2dbd7'; SOFT_TEAL='#c9dfd8'; DISABLED='#dfe5e2'
 class Desk:
-    def __init__(self,root):
+    def __init__(self,root,classic=False):
+        self.classic=classic
         self.root=root
         icon=ROOT/'lantern.ico'
         if icon.is_file():
@@ -186,7 +187,12 @@ class Desk:
         workspace.pack(fill='both',expand=True,before=self.input_hint)
         root.update_idletasks()
         root.minsize(max(900,root.winfo_reqwidth()),max(620,root.winfo_reqheight()-workspace.winfo_reqheight()+more.winfo_reqheight()))
-        from home import Home
+        self.models=library
+        if classic:
+            from home import Home
+        else:
+            from workbench import Workbench as Home
+            root.geometry(f'{min(1240,root.winfo_screenwidth()-40)}x{min(820,root.winfo_screenheight()-90)}')
         self.home=Home(self,top,main,JOBS,materials,follow)
         root.protocol('WM_DELETE_WINDOW',self.close)
         self.poll_timer=root.after(150,self.poll)
@@ -420,6 +426,7 @@ class Desk:
         except OSError as exc:messagebox.showerror('打开失败',str(exc),parent=self.root)
 
     def edit(self,initial=0):
+        if not self.home.prepare():return
         if not self.job or not (self.job/'分镜.json').exists():
             self.say('先点击“拆成分镜”，或继续已有作品。');return
         dlg=tk.Toplevel(self.root);dlg.title('编辑镜头');dlg.geometry(f'{min(1040,dlg.winfo_screenwidth()-40)}x{min(710,dlg.winfo_screenheight()-85)}');dlg.transient(self.root);dlg.grab_set()
@@ -448,6 +455,9 @@ class Desk:
         def states(event=None):
             if event is not None and voice.get()==QUIET:original.set(False)
             timing_btn.config(state='normal' if voice.get()=='对白' else 'disabled')
+            fit_btn.config(state='normal' if voice.get()=='对白' else 'disabled')
+            guide_btn.config(state='normal' if voice.get()=='对白' else 'disabled')
+            if voice.get()!='对白':fit.set(False);guide.set(False)
             original_btn.config(state='normal' if voice.get()==QUIET else 'disabled')
             speaker.config(state='disabled' if voice.get() in (QUIET,'对白') else 'readonly')
         voice.bind('<<ComboboxSelected>>',states)
@@ -500,7 +510,13 @@ class Desk:
             ttk.Label(timing,text=label).pack(side='left');v=tk.StringVar(value='0')
             ttk.Entry(timing,textvariable=v,width=5).pack(side='left',padx=6);return v
         start=frame_entry('入点帧');duration=frame_entry('保留帧数')
-        ttk.Label(timing,text='每秒 24 帧，保留 0 表示到结尾。对白预演用临时配音，成片用视频原声。').pack(side='left')
+        ttk.Label(timing,text='每秒 24 帧，保留 0 表示到结尾。').pack(side='left')
+        fit=tk.BooleanVar(dlg)
+        fit_btn=ttk.Checkbutton(timing,text='对白整段变速',variable=fit)
+        fit_btn.pack(side='left',padx=6)
+        guide=tk.BooleanVar(dlg)
+        guide_btn=ttk.Checkbutton(timing,text='预演人声引导（试验）',variable=guide)
+        guide_btn.pack(side='left',padx=4)
         effects=ttk.Frame(panel);effects.pack(fill='x',padx=16,pady=2)
         motion=tk.BooleanVar(dlg);ttk.Checkbutton(effects,text='动作连贯修复 LoRA',variable=motion).pack(side='left')
         talk=ttk.Combobox(effects,values=NAMES[:2],width=8,state='disabled');talk.pack(side='right')
@@ -518,13 +534,17 @@ class Desk:
             fields=[]
             for k,t in enumerate(('开始帧','结束帧')):
                 ttk.Label(body,text=t).grid(row=2,column=k*2);entry=ttk.Entry(body,width=8);entry.grid(row=2,column=2*k+1);fields.append(entry)
+            isolate=tk.BooleanVar(window)
+            ttk.Checkbutton(body,text='只保留此范围内的视频原声',variable=isolate).grid(row=3,column=0,columnspan=4,sticky='w',pady=6)
             def fill(*_):
-                pair=s.get('caption_timing',{}).get(fingerprint_file(sources[src.get()]),('',''))
+                key=fingerprint_file(sources[src.get()])
+                pair=s.get('caption_timing',{}).get(key,('',''))
+                isolate.set(key in s.get('isolate_audio',[]))
                 for e,x in zip(fields,pair):e.delete(0,'end');e.insert(0,str(x))
             def close_timing():window.destroy();dlg.grab_set()
             def apply_timing():
                 key=fingerprint_file(sources[src.get()]);values=[e.get().strip() for e in fields]
-                if any(values):
+                if any(values) or isolate.get():
                     try:
                         a,b=map(int,values)
                         if not 0<=a<b<=158:raise ValueError
@@ -534,9 +554,14 @@ class Desk:
                 else:
                     s.get('caption_timing',{}).pop(key,None)
                     if not s.get('caption_timing'):s.pop('caption_timing',None)
+                selected=set(s.get('isolate_audio',[]))
+                if isolate.get():selected.add(key)
+                else:selected.discard(key)
+                if selected:s['isolate_audio']=sorted(selected)
+                else:s.pop('isolate_audio',None)
                 close_timing()
             src.bind('<<ComboboxSelected>>',fill);fill();window.protocol('WM_DELETE_WINDOW',close_timing)
-            ttk.Button(body,text='应用，返回后请保存全部修改',command=apply_timing).grid(row=3,column=0,columnspan=4,pady=(12,0))
+            ttk.Button(body,text='应用，返回后请保存全部修改',command=apply_timing).grid(row=4,column=0,columnspan=4,pady=(12,0))
         timing_btn=ttk.Button(effects,text='对白字幕',command=subtitle);timing_btn.pack(side='left',padx=8)
         turbo=tk.BooleanVar(dlg)
         model_btn=ttk.Checkbutton(effects,text='MOSS Turbo 10 步',variable=turbo)
@@ -558,6 +583,10 @@ class Desk:
             if s['voice']==QUIET and original.get()!=(float(s.get('ambience',.09))>0):
                 s['ambience']=.65 if original.get() else 0
             s.update(in_frame=first,frames=length,speaker=speaker.get())
+            if fit.get():s['fit_dialogue']=True
+            else:s.pop('fit_dialogue',None)
+            if guide.get():s['guide_speech']=True
+            else:s.pop('guide_speech',None)
             if not (s.get('asset','').startswith('素材:') and asset.current()==len(asset['values'])-1):
                 s['asset']='' if asset.get()=='跟随镜号' else asset.get()
                 for field in ('asset_name','asset_kind','asset_detail'):s.pop(field,None)
@@ -580,7 +609,7 @@ class Desk:
             select_row(i)
             frame_label.config(text='结束构图' if s.get('chain') else '首帧构图')
             if s.get('chain'):
-                first,length=clip_range(shots[i-1])
+                first,length=source_range(shots[i-1])
                 source=f'从第 {i:02} 镜原片第 {first+length-1} 帧接拍（从 0 计），左图为结束构图。'
             else:source='切镜，重新构图。' if s.get('cut') else '从本镜首帧开始。'
             refs=[]
@@ -601,6 +630,8 @@ class Desk:
             for k,v in edits.items():
                 v.configure(state='normal');v.delete('1.0','end');v.insert('1.0',s.get(k,''))
             if s.get('still_mode') in ('direct','reuse'):edits['frame'].configure(state='disabled')
+            fit.set(s.get('fit_dialogue',False))
+            guide.set(s.get('guide_speech',False))
             original.set(float(s.get('ambience',.09))>0)
             voice.set(s.get('voice','旁白'));ref.config(values=list(range(i+1)));ref.set(s.get('ref',0));flag.set(i in requested)
             speaker.set(s.get('speaker','小橘·开心' if plan.get('look')=='日常可爱' else '行舟·平静' if plan.get('look')=='小说国漫' else SYSTEM));update_assets();states()
@@ -620,16 +651,12 @@ class Desk:
         shots_box.bind('<<ListboxSelect>>',jump)
         def turn(delta):
             if collect():show((idx+delta)%len(shots))
-        def store_plan(updated):
-            if read(file)!=baseline:raise ValueError('分镜已在其他窗口修改，请重新打开。')
-            if updated!=baseline:
-                save(previous,baseline);save(file,updated)
         def restore():
             if not messagebox.askyesno('恢复上次分镜','将放弃窗口中未保存的修改。当前已保存分镜会备份为上次分镜，原始素材和视频保留。是否继续？',parent=dlg):return
             try:
                 old=check_plan(read(previous))
-                store_plan(old)
-            except (OSError,ValueError) as exc:
+                store_plan(self.job,baseline,old)
+            except (OSError,ValueError,RuntimeError) as exc:
                 messagebox.showerror('无法恢复',str(exc),parent=dlg);return
             dlg.destroy();self.load_job(self.job);self.say('已恢复上次分镜，制作前请核对参考图和接拍关系。')
         if previous.is_file():ttk.Button(side,text='恢复上次分镜',command=restore).pack(fill='x')
@@ -637,13 +664,10 @@ class Desk:
             if not collect():return
             try:
                 check_plan(plan)
-                if pending:
-                    from materials import save_shot_images
-                    save_shot_images(self.job,shots,pending)
                 updated=deepcopy(plan)
                 for i in requested:updated['shots'][i]['seed']=int(shots[i].get('seed',21208+i))+1
-                store_plan(updated)
-            except (ValueError,OSError) as e:messagebox.showerror('分镜待修正',str(e),parent=dlg);return
+                store_plan(self.job,baseline,updated,pending)
+            except (ValueError,OSError,RuntimeError) as e:messagebox.showerror('分镜待修正',str(e),parent=dlg);return
             dlg.destroy();self.estimate();self.refresh_workflow();self.say('分镜已保存。点击生成动态成片将只重做受影响的素材。')
         def add_still():
             source=self.job/'首帧'/f'{idx+1:02}.png'
@@ -703,12 +727,15 @@ class Desk:
         else:self.start(FULL_HD,only=i)
 
     def start(self,mode,*,only=None):
-        if self.busy:return
+        if self.busy or not self.home.prepare():return
+        def missing(message):
+            self.say(message)
+            if not self.classic:messagebox.showinfo('还需要一步',message,parent=self.root)
         n=self.count.get()
         draft_root=None
         if mode=='draft':
             if not self.job or not (self.job/'视频/01.mp4').is_file():
-                self.say('先生成普通版动态成片，再导出剪映草稿。');return
+                return missing('先生成普通版动态成片，再导出剪映草稿。')
             import jianying
             try:draft_root=jianying.draft_root()
             except (OSError,ValueError) as exc:messagebox.showerror('导出剪映草稿',str(exc));return
@@ -718,15 +745,15 @@ class Desk:
         if mode in MODES:
             stem=f'{only or 1:02}'
             if not self.job or not (self.job/'分镜.json').is_file() or not (self.job/'首帧'/f'{stem}.png').is_file():
-                self.say('请先完成首帧配音预演。');return
+                return missing('请先完成图片预演。')
             if mode==MODES[1] and not (self.job/'视频/01.mp4').is_file():
-                self.say('原片二采需要普通版动态镜头，请先生成动态成片。');return
+                return missing('原片二采需要普通版动态镜头，请先生成动态成片。')
             desc=('从首帧重新生成，动作和环境声可能变化。' if mode!=MODES[1] else
                   '用普通版未剪镜头重新采样，保留原声，动作可能微调。')
             width,height=SIZES[mode]
             if mode==FULL_HD:
                 if not (self.job/'高分采样'/NATIVE_HD/'视频'/f'{stem}.mp4').is_file():
-                    self.say('请先生成原生768p。1080p二采需要未剪镜头。');return
+                    return missing('请先生成原生768p。1080p二采需要未剪镜头。')
                 width,height=1920,1080
                 desc='从原生768p逐镜回编，重采末两步，使用原生768p音轨。细节、动作、嘴形可能变化。\n124 帧实测约 18 到 19 分钟一镜，建议先试一镜。对白 158 帧的高分流程尚未实测。'
             if mode==MODES[0]:desc+='\n本机曾仅剩约 24 MB 可用内存，请先关闭其他大内存任务。'
@@ -741,7 +768,7 @@ class Desk:
                   '如需高清，请先完成预演，再到「更多工具与样片」选择「原生768p」，可继续做「1080p二采」')
             if self.home.visible():
                 what=('图片预演。人物不会动，台词用临时配音' if mode=='preview' else
-                      '动态成片。人物会动，对白使用视频原声。普通画质为 640×352，高清选项在专业模式里')
+                      '动态成片。人物会动，对白使用视频原声。普通画质为 640×352')
             if not messagebox.askokcancel('确认本机制作',f'本次共 {n} 镜，制作{what}。\n已有内容会复用。请先确认没有其他任务占用显卡。\n制作时会大量使用显存与内存，是否继续？'):return
         if mode=='plan' and self.job and (self.job/'分镜.json').is_file():
             self.say('本作品已有分镜，请编辑分镜。若要重新拆镜，请复制原文后新建作品。');return
@@ -820,4 +847,4 @@ class Desk:
 
 
 if __name__=='__main__':
-    root=tk.Tk();app=Desk(root);app.begin_setup();root.mainloop()
+    root=tk.Tk();app=Desk(root,classic='--classic' in sys.argv);app.begin_setup();root.mainloop()

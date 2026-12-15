@@ -80,6 +80,7 @@ class NovelSourceTest(unittest.TestCase):
 
 
 class NovelJourney(unittest.TestCase):
+    classic=False
     setUp=test_desk.DeskTest.setUp
     hit=test_desk.DeskTest.hit
     wait_for=test_desk.DeskTest.wait_for
@@ -89,7 +90,6 @@ class NovelJourney(unittest.TestCase):
         (root/'.novel').rename(root/'备份')
         (root/'正文卷/第1章.md').write_text('第一段。'+chr(10)+'第二段。','utf8')
         self.enterContext(patch.object(novel_picker,'DEFAULT',root))
-        self.hit('把小说做成视频')
         self.app.home.editor.insert('1.0','原来的小说。')
         picker=self.app.novel_books();self.root.update()
         picker.body.tag_add('sel','2.0','2.end')
@@ -133,8 +133,9 @@ class NovelJourney(unittest.TestCase):
         def show(*args):
             pickers.append(picker(*args));return pickers[-1]
         self.enterContext(patch.object(novel_picker,'NovelPicker',side_effect=show))
-        self.hit('把小说做成视频')
-        self.hit('从小说工作台导入')
+        menu=next(w for w in test_desk.widgets(self.app.home.frame) if isinstance(w,desk.tk.Menu)
+                  and w.entrycget(0,'label')=='从小说工作台导入')
+        menu.invoke(0)
         p=pickers[-1]
         p.body.tag_add('sel','2.0','2.end');p.details[0][0].current(0)
         self.hit('选人物图',p.win);self.hit('使用人物',p.win)
@@ -150,11 +151,11 @@ class NovelJourney(unittest.TestCase):
             return director.compile_script(json.dumps(raw),data,quotes,count)
         self.enterContext(patch.object(director,'infer',side_effect=offline))
         self.hit('开始编排')
-        self.wait_for(lambda:any(str(w['state'])=='normal' for w in test_desk.widgets(self.root) if isinstance(w,desk.tk.Button) and w['text']=='采用这版'))
+        self.wait_for(lambda:any(str(w['state'])=='normal' for w in test_desk.widgets(self.root) if isinstance(w,desk.tk.Button) and w['text']=='采用并创建分镜'))
         self.assertEqual(received[0]['故事'],selected)
         self.assertNotIn('禁用信息',str(received))
         self.assertNotIn('蓝鲸',str(received))
-        self.hit('采用这版');self.hit('创建分镜')
+        self.hit('采用并创建分镜')
         job=self.app.job
         old=(job/'分镜.json').read_bytes()
         plan=desk.read(job/'分镜.json')
@@ -185,7 +186,6 @@ class NovelJourney(unittest.TestCase):
         self.enterContext(patch.object(novel_picker,'DEFAULT',root))
         self.enterContext(patch.object(materials,'STORE',self.base/'素材库'))
         self.enterContext(patch.object(materials,'STILLS',self.base/'空'))
-        self.hit('把小说做成视频')
         p=self.app.novel_books();self.root.update()
         self.hit('＋ 添加人物',p.win)
         for i,(name,color) in enumerate(zip(('阿澄','小雨','阿舟'),('red','blue','green'))):
@@ -197,13 +197,14 @@ class NovelJourney(unittest.TestCase):
         def reply(url,body):
             info=json.loads(body['messages'][1]['content']);seen.append(info)
             who=1
-            shots=[dict(camera='中景平视',frame=f'@图{who} 面向镜头',action=f'@图{who} 抬手',why='示意',line=i+1,speaker=who) for i in range(len(info['台词']))]
+            shots=[dict(camera='中景平视',frame=f'@图{who} 面向镜头',action=f'@图{who} 抬手',why='示意',line=i+1,speaker=who,
+                        motion_en='The camera holds. | The character on the left raises a hand. | The hand stays up.') for i in range(len(info['台词']))]
             return dict(choices=[dict(message=dict(content=json.dumps(dict(scene='月台',shots=shots))))])
         self.enterContext(patch.object(director,'session',return_value=contextlib.nullcontext(('local','test'))))
         self.enterContext(patch.object(director,'request_shots',side_effect=reply))
         self.hit('预览分场');self.hit('开始编排')
-        self.wait_for(lambda:any(str(w['state'])=='normal' for w in test_desk.widgets(self.root) if isinstance(w,desk.tk.Button) and w['text']=='采用这版'))
-        self.hit('采用这版');self.hit('创建分镜')
+        self.wait_for(lambda:any(str(w['state'])=='normal' for w in test_desk.widgets(self.root) if isinstance(w,desk.tk.Button) and w['text']=='采用并创建分镜'))
+        self.hit('采用并创建分镜')
         job=self.app.job;plan=desk.read(job/'分镜.json');shots=plan['shots']
         self.assertEqual(len(shots),26)
         self.assertEqual(shots[24]['ref'],24);self.assertTrue(shots[24]['chain'])
@@ -212,6 +213,7 @@ class NovelJourney(unittest.TestCase):
         self.assertEqual(shots[-1]['talker'],'A')
         self.assertIn('上镜结束',seen[2]);self.assertNotIn('第25句',seen[2]['上镜结束'])
         self.assertEqual(shots[-1]['line'],'我来了。')
+        self.assertTrue(all(s.get('motion_en') for s in shots))
         w=story_writer.Writer(self.app);self.root.update()
         self.assertEqual(story_writer.parse(w.data())[0],plan);w.close()
         work=self.base/'fake';(work/'input').mkdir(parents=True)
@@ -273,7 +275,8 @@ class NovelJourney(unittest.TestCase):
         def reply(url,body):
             attempts.append(json.loads(body['messages'][1]['content'])['故事'])
             if len(attempts)==2:raise RuntimeError('模拟中断')
-            raw=dict(scene='站台',shots=[dict(camera='中景',action='@图1 挥手',frame='@图1 面向镜头',speaker=1,line=1,why='道别')])
+            raw=dict(scene='站台',shots=[dict(camera='中景',action='@图1 挥手',frame='@图1 面向镜头',speaker=1,line=1,why='道别',
+                                           motion_en='The camera holds. | The character waves. | The arm drops.')])
             return dict(choices=[dict(message=dict(content=json.dumps(raw)))])
         self.enterContext(patch.object(director,'session',side_effect=lambda _:contextlib.nullcontext(('local','test'))))
         self.enterContext(patch.object(director,'request_shots',side_effect=reply))
@@ -284,7 +287,8 @@ class NovelJourney(unittest.TestCase):
         w=story_writer.Writer(self.app,draft=draft);d=director.Director(w)
         self.hit('开始编排',d.win);self.wait_for(lambda:not d.busy)
         self.assertEqual(len(attempts),3);self.assertEqual(attempts[1],attempts[2])
-        self.hit('采用这版',d.win);self.hit('创建分镜',w.win)
+        self.hit('采用并创建分镜',d.win)
         shots=desk.read(self.app.job/'分镜.json')['shots']
         self.assertEqual([s['line'] for s in shots],['你好。','再见。'])
+        self.assertEqual([s.get('motion_en') for s in shots],['The camera holds. | The character waves. | The arm drops.']*2)
         self.assertTrue(shots[1]['chain'])

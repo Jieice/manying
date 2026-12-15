@@ -4,7 +4,7 @@ from html import escape
 from pathlib import Path
 from string import Template
 
-from engines import read, save, clip_range
+from engines import read, save, clip_range, source_range
 
 
 @lru_cache(maxsize=1)
@@ -20,7 +20,10 @@ def clock(frame):
 def timeline_matches(path, cuts):
     try:
         rows = read(path)
-        return [(r['shot'], r['start_frame'], r['source_frame'], r['frames']) for r in rows] == cuts
+        for row,cut in zip(rows,cuts,strict=True):
+            if (row['shot'],row['start_frame'],row['source_frame'],row['frames'])!=cut[:4]:return False
+            if path.name!='预演时间线.json' and row.get('source_frames',row['frames'])!=cut[-1]:return False
+        return True
     except (OSError, ValueError, KeyError, TypeError):
         return False
 
@@ -38,7 +41,7 @@ def gallery(job, status=''):
         num = f'{idx:02}'
         image, video = f'首帧/{num}.png', f'视频/{num}.mp4'
         first, frames = clip_range(shot)
-        cuts.append((num, total, first, frames))
+        cuts.append((num, total, first, frames, source_range(shot)[1]))
         kind = '接拍' if shot.get('chain') else '切镜' if shot.get('cut') else '开场' if idx == 1 else '独立'
         voice = shot.get('voice', '旁白')
         actor = '' if voice in ('对白', '无台词') else ' · ' + shot.get('speaker', '系统慧慧')
@@ -59,7 +62,7 @@ def gallery(job, status=''):
             <div class="pad"><div class="meta"><button class="jump" data-start="{total}">{clock(total)}</button>
             <span>{escape(voice + actor)}</span></div><h3>{escape(caption)}</h3>
             <details><summary>构图与动作</summary><p>{escape(shot['frame'])}</p><p>{escape(shot['action'])}</p>
-            <p>原片保留第 {first} 到 {first+frames-1} 帧（从 0 计）</p></details><nav>{sources}</nav></div></article>''')
+            <p>原片保留第 {first} 到 {sum(source_range(shot))-1} 帧（从 0 计）</p></details><nav>{sources}</nav></div></article>''')
         total += frames
 
     options, available = [], []

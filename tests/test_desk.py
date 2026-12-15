@@ -37,6 +37,8 @@ def make_clip(target, width, height, frames):
 
 
 class DeskTest(unittest.TestCase):
+    classic = True
+
     def setUp(self):
         tmp = self.enterContext(tempfile.TemporaryDirectory(prefix='漫影 回归 '))
         self.base = Path(tmp)
@@ -64,7 +66,7 @@ class DeskTest(unittest.TestCase):
         self.root.withdraw()
         self.addCleanup(self.root.destroy)
         self.root.report_callback_exception = lambda *exc: self.errors.append(exc)
-        self.app = desk.Desk(self.root)
+        self.app = desk.Desk(self.root,classic=self.classic)
         self.root.update()
 
     def hit(self, label, parent=None):
