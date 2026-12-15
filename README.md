@@ -6,13 +6,13 @@
 
 ## 实际生成样片
 
-点击封面或片名，进入放映室观看完整短片。
+点击播放，打开音量即可听到对白和环境声。
 
-| [听雨](https://jieice.github.io/manying/#rain) · 国漫悬疑 | [归航](https://jieice.github.io/manying/#signal) · 手绘夜景 |
+| 听雨 · 国漫悬疑 | 归航 · 手绘夜景 |
 | :---: | :---: |
-| [![播放《听雨》](docs/images/play-rain.jpg)](https://jieice.github.io/manying/#rain) | [![播放《归航》](docs/images/play-signal.jpg)](https://jieice.github.io/manying/#signal) |
-| **[落叶](https://jieice.github.io/manying/#leaves) · 动作快剪** | **[你的新帽子](https://jieice.github.io/manying/#hat) · 日常对白** |
-| [![播放《落叶》](docs/images/play-leaves.jpg)](https://jieice.github.io/manying/#leaves) | [![播放《你的新帽子》](docs/images/play-hat.jpg)](https://jieice.github.io/manying/#hat) |
+| https://github.com/user-attachments/assets/d2413f45-7bff-4d88-b5fe-fc95664d4be6 | https://github.com/user-attachments/assets/e04c8fd9-ec4f-4d84-8091-6e2f44b0e753 |
+| **落叶 · 动作快剪** | **你的新帽子 · 日常对白** |
+| https://github.com/user-attachments/assets/e6e91595-9ab5-4808-b2b7-c55f6c13e4fb | https://github.com/user-attachments/assets/c16099d9-aa60-4a84-80fb-47164f9fa353 |
 
 ## 三行剧情，三个镜头
 
