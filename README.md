@@ -6,13 +6,42 @@
 
 ## 实际生成样片
 
-点击播放，打开音量即可听到对白和环境声。
+点击画面播放，点扬声器图标开启声音。
 
-| 听雨 · 国漫悬疑 | 归航 · 手绘夜景 |
-| :---: | :---: |
-| https://github.com/user-attachments/assets/d2413f45-7bff-4d88-b5fe-fc95664d4be6 | https://github.com/user-attachments/assets/e04c8fd9-ec4f-4d84-8091-6e2f44b0e753 |
-| **落叶 · 动作快剪** | **你的新帽子 · 日常对白** |
-| https://github.com/user-attachments/assets/e6e91595-9ab5-4808-b2b7-c55f6c13e4fb | https://github.com/user-attachments/assets/c16099d9-aa60-4a84-80fb-47164f9fa353 |
+<table>
+<tr>
+<td width="50%" align="center">
+
+**听雨 · 国漫悬疑**
+
+https://github.com/user-attachments/assets/d2413f45-7bff-4d88-b5fe-fc95664d4be6
+
+</td>
+<td width="50%" align="center">
+
+**归航 · 手绘夜景**
+
+https://github.com/user-attachments/assets/e04c8fd9-ec4f-4d84-8091-6e2f44b0e753
+
+</td>
+</tr>
+<tr>
+<td width="50%" align="center">
+
+**落叶 · 动作快剪**
+
+https://github.com/user-attachments/assets/e6e91595-9ab5-4808-b2b7-c55f6c13e4fb
+
+</td>
+<td width="50%" align="center">
+
+**你的新帽子 · 日常对白**
+
+https://github.com/user-attachments/assets/c16099d9-aa60-4a84-80fb-47164f9fa353
+
+</td>
+</tr>
+</table>
 
 ## 三行剧情，三个镜头
 
