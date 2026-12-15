@@ -38,15 +38,24 @@ def generate(shot,num,reference,source=None,tail=1,*,size=SIZE):
     return g
 
 
+def matches(path,key):
+    cache=path.with_suffix('.json')
+    return path.is_file() and cache.is_file() and read(cache)==dict(key=key,file=fingerprint_file(path))
+
+
+def native_source(job,i,shot):
+    base=job/'高分采样'/NATIVE_HD/'视频'/f'{i:02}.mp4'
+    expected=shot_graph(job,NATIVE_HD,i,shot)[1]
+    if not matches(base,expected):
+        raise ValueError(f'第 {i:02} 镜原生768p素材缺失或已改动，请先重新生成原生768p。')
+    return base
+
+
 def shot_graph(job,mode,i,shot,*,input_dir=None):
     stem=f'{i:02}'
     ref=job/'首帧'/f'{stem}.png'
     base=job/'视频'/f'{stem}.mp4' if mode==MODES[1] else None
-    if mode==FULL_HD:
-        base=job/'高分采样'/NATIVE_HD/'视频'/f'{stem}.mp4'
-        expected=shot_graph(job,NATIVE_HD,i,shot)[1]
-        if not base.is_file() or not base.with_suffix('.json').is_file() or read(base.with_suffix('.json'))!=dict(key=expected,file=fingerprint_file(base)):
-            raise ValueError(f'第 {stem} 镜原生768p素材缺失或已改动，请先重新生成原生768p。')
+    if mode==FULL_HD:base=native_source(job,i,shot)
     graph=generate(shot,i,f'{stem}.png',f'{stem}.mp4' if base else None,2,size=SIZES[mode])
     if shot.get('chain'):
         previous=check_plan(read(job/'分镜.json'))['shots'][i-2]
@@ -95,7 +104,16 @@ def produce(job,mode,note=print,*,only=None):
         render(job,'首帧',note,verify_only=True,only=only)
         if mode==MODES[1]:render(job,'视频',note,verify_only=True)
         if mode==FULL_HD:
-            for i,shot in shots:shot_graph(job,mode,i,shot)
+            # 整片预检只读 768p 输入，单镜试拍还需核对不会在本次生成的 1080p 前镜。
+            if only is not None:
+                first=only
+                while plan['shots'][first-1].get('chain'):first-=1
+                for i in range(first,only):
+                    path=job/'高分采样'/mode/'视频'/f'{i:02}.mp4'
+                    key=shot_graph(job,mode,i,plan['shots'][i-1])[1]
+                    if not matches(path,key):
+                        raise ValueError(f'第 {only:02} 镜需要接拍，请从第 {i:02} 镜按顺序试拍 1080p，或直接生成整片。')
+            for i,shot in shots:native_source(job,i,shot)
         size=SIZES[mode]
         dest=job/'高分采样'/mode
         folder=dest/'视频';folder.mkdir(parents=True,exist_ok=True)
@@ -105,7 +123,7 @@ def produce(job,mode,note=print,*,only=None):
                 checkpoint();stem=f'{i:02}'
                 g,key,ref,base=shot_graph(job,mode,i,shot)
                 target=folder/f'{stem}.mp4';cache=target.with_suffix('.json')
-                if target.is_file() and cache.is_file() and read(cache)==dict(key=key,file=fingerprint_file(target)):
+                if matches(target,key):
                     note(f'{mode}，第 {stem} 镜已复用');continue
                 note(f'{mode}，第 {stem} 镜，共 {len(plan["shots"])} 镜，{size[0]}×{size[1]}')
                 # 高分视频独立进程禁用锁页，给 32 GB 内存的系统留出余量。

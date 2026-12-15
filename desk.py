@@ -670,7 +670,9 @@ class Desk:
         if mode=='mix' and not self.job:
             self.say('请先继续一个已有动态素材的作品。');return
         if mode in ('preview','movie'):
-            what='分镜、首帧与静帧配音预演' if mode=='preview' else '分镜、首帧、动态镜头与成片'
+            what=('分镜、首帧与静帧配音预演' if mode=='preview' else
+                  '普通版动态成片（640×352，原生对白 4 步，其他镜头 2 步）。\n'
+                  '如需高清，请先完成预演，再到「更多工具与样片」选择「原生768p」，可继续做「1080p二采」')
             if not messagebox.askokcancel('确认本机制作',f'本次共 {n} 镜，制作{what}。\n已有内容会复用。请先确认没有其他任务占用显卡。\n制作时会大量使用显存与内存，是否继续？'):return
         if mode=='plan' and self.job and (self.job/'分镜.json').is_file():
             self.say('本作品已有分镜，请编辑分镜。若要重新拆镜，请复制原文后新建作品。');return

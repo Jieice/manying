@@ -15,6 +15,7 @@ import desk
 import config
 import edit
 import render
+import resample
 import story_writer
 import studio
 
@@ -23,6 +24,13 @@ def widgets(parent):
     for child in parent.winfo_children():
         yield child
         yield from widgets(child)
+
+
+def make_clip(target, width, height, frames):
+    edit.run([edit.FF, '-v', 'error', '-f', 'lavfi', '-i', f'color=s={width}x{height}:r=24',
+              '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-t', str(frames/24),
+              '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac', target], target.parent)
+    return target
 
 
 class DeskTest(unittest.TestCase):
@@ -162,6 +170,72 @@ class DeskTest(unittest.TestCase):
         desk.save(job/'预演时间线.json', 'broken')
         self.assertNotIn('<option ', screen())
 
+    def test_first_full_hd_chain(self):
+        if not all(shutil.which(tool) for tool in (edit.FF, edit.PROBE)):
+            self.skipTest('连拍合成需要 FFmpeg 与 ffprobe')
+        self.enterContext(patch.object(resample, 'JOBS', studio.JOBS))
+        job = studio.project('两镜接拍')
+        first = dict(frame='雨巷', action='回头', voice='无台词', line='', in_frame=3, frames=24)
+        second = dict(first, action='招手', still_mode='compose', chain=True, ref=1)
+        desk.save(job/'分镜.json', dict(story_input=True, shots=[first, second]))
+        for i, color in enumerate(('red', 'blue'), 1):
+            Image.new('RGB', (960, 544), color).save(job/'指定首帧'/f'{i:02}.png')
+        render.render(job, '首帧', lambda msg: None)
+        self.app.load_job(job)
+        self.hit('更多工具与样片 ▾')
+        work = self.base/'engine'
+        (work/'input').mkdir(parents=True)
+        calls = []
+
+        def submit(instance, graph, output, record, note):
+            # 只替代模型推理，实际执行剪点提取、素材校验和音画合成。
+            cfg = graph['16']['inputs']
+            width, height = cfg['width'], cfg['height']
+            stem = record.name[:2]
+            calls.append((width, stem))
+            if stem == '02':
+                start = work/'input'/graph['9']['inputs']['image']
+                self.assertEqual(cfg['last_frame'], ['80', 0])
+                self.assertEqual(graph['80']['inputs']['image'], '02.png')
+                with Image.open(start) as image:
+                    self.assertEqual(image.size, (width, height))
+            self.assertEqual(graph['8']['inputs']['steps'], 4)
+            return make_clip(work/f'{width}_{stem}.mp4', width, height, cfg['length'])
+
+        with patch.object(resample, 'engine') as engine, patch.object(resample, 'submit', submit):
+            engine.return_value.__enter__.return_value = ('', work, None)
+            def make(mode):
+                self.hit(mode)
+                self.wait_for(lambda: not self.app.busy)
+                self.assertEqual(self.app.tracker.result, '完成', self.app.log.get('1.0', 'end'))
+                self.assertTrue((job/'高分采样'/mode/'成片.mp4').is_file())
+            make(resample.NATIVE_HD)
+            with self.assertRaisesRegex(ValueError, '按顺序试拍'):
+                resample.produce(job, resample.FULL_HD, lambda msg: None, only=2)
+            # 前镜已经可用时，后镜的过期输入也必须在启动二采前被拦下。
+            native = job/'高分采样'/resample.NATIVE_HD/'视频/02.json'
+            original = native.read_bytes()
+            desk.save(native, {})
+            with self.assertRaisesRegex(ValueError, '第 02 镜原生768p'):
+                resample.produce(job, resample.FULL_HD, lambda msg: None)
+            native.write_bytes(original)
+            self.assertEqual(engine.call_count, 1)
+            make(resample.FULL_HD)
+            dest = job/'高分采样'/resample.FULL_HD
+            with patch.object(desk.simpledialog, 'askinteger', return_value=2):
+                self.hit('试一镜')
+                self.wait_for(lambda: not self.app.busy)
+                self.assertTrue((dest/'试镜/02.mp4').is_file())
+            # 模拟中断后仅第一镜可复用，续做不得重复提交第一镜。
+            (dest/'视频/02.json').unlink()
+            (work/'1920_02.mp4').unlink()
+            make(resample.FULL_HD)
+            desk.save(dest/'视频/01.json', {})
+            with self.assertRaisesRegex(ValueError, '按顺序试拍'):
+                resample.produce(job, resample.FULL_HD, lambda msg: None, only=2)
+            self.assertEqual(engine.call_count, 3)
+        self.assertEqual(calls, [(1344, '01'), (1344, '02'), (1920, '01'), (1920, '02'), (1920, '02')])
+
     def test_workflow(self):
         app = self.app
         app.text.insert('1.0', '雨停了。')
@@ -196,13 +270,28 @@ class DeskTest(unittest.TestCase):
         self.assertIn('完成', app.status.get(), app.log.get('1.0', 'end'))
         self.assertTrue((app.job / '预演.mp4').is_file())
         self.assertEqual(app.next_button['text'], '生成动态成片')
-        with patch.object(app, 'start') as start:
+        work = self.base/'engine'
+        (work/'input').mkdir(parents=True)
+
+        def submit(instance, graph, output, record, note):
+            cfg = graph['16']['inputs']
+            self.assertEqual((cfg['width'], cfg['height'], cfg['length']), (640, 352, 124))
+            self.assertEqual(graph['8']['inputs']['steps'], 2)
+            self.assertNotIn('@图1', cfg['prompt'])
+            self.assertIn('轻轻点头', cfg['prompt'])
+            start = work/'input'/graph[cfg['first_frame'][0]]['inputs']['image']
+            self.assertEqual(start.read_bytes(), (app.job/'首帧/01.png').read_bytes())
+            return make_clip(work/'01.mp4', cfg['width'], cfg['height'], cfg['length'])
+
+        with patch.object(render, 'engine') as engine, patch.object(render, 'submit', side_effect=submit) as sent:
+            engine.return_value.__enter__.return_value = ('', work, None)
             app.next_button.invoke()
-            start.assert_called_once_with('movie')
-        # 只模拟成片文件存在，验证旧版本不会被当成当前分镜的成片。
+            self.wait_for(lambda: not app.busy)
+            self.assertEqual(app.tracker.result, '完成', app.log.get('1.0', 'end'))
+            sent.assert_called_once()
         movie = app.job / '成片.mp4'
-        shutil.copyfile(app.job / '预演.mp4', movie)
-        app.load_job(app.job)
+        self.assertTrue(movie.is_file())
+        self.assertNotEqual(movie.read_bytes(), (app.job/'预演.mp4').read_bytes())
         self.assertEqual(app.next_button['text'], '播放成片')
         self.hit('编辑分镜')
         self.hit('下一镜')
