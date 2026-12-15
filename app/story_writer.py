@@ -9,7 +9,7 @@ from actors import STILLS, assets, QUIET
 from engines import PRESETS, check_plan, clip_range, save, read
 from studio import project, JOBS
 from daily import photo
-from direction import bind_roles, role_labels, speech_action, ANGLE, FACING, CAMERA, SPEECH, dialogue, direction, frame_direction, view_for, TURN, CUTS, split_cut, pair_direction
+from direction import bind_roles, role_labels, speech_action, display_action, ANGLE, FACING, CAMERA, SPEECH, dialogue, direction, frame_direction, view_for, TURN, CUTS, split_cut, pair_direction
 
 MODES=('按场景重画首帧','同框图直接开拍')
 SCENES={'古镇雨巷':'雨后古镇的青石小巷，黄昏时分，暖色灯笼从右后方照亮人物，地面有浅浅的积水反光。',
@@ -205,72 +205,86 @@ def create(data):
 class Writer:
     def __init__(self,desk,initial_card=None):
         self.desk=desk;self.win=w=tk.Toplevel(desk.root);w.title('写剧情    ·    漫影助手');w.transient(desk.root);w.grab_set()
-        w.geometry(f'{min(1060,w.winfo_screenwidth()-40)}x{min(720,w.winfo_screenheight()-90)}');w.minsize(780,540)
-        w.configure(bg='#f3f1eb');self.paths=['',''];self.thumbs=[];self.names=[];self.descs=[];self.picks=[];self.pending=None
+        w.geometry(f'{min(1060,w.winfo_screenwidth()-40)}x{min(720,w.winfo_screenheight()-90)}');w.minsize(900,620)
+        paper='#f4f7f6'
+        w.configure(bg=paper);self.paths=['',''];self.thumbs=[];self.names=[];self.descs=[];self.picks=[];self.pending=None
         self.library=assets(STILLS,'png');self.job=desk.job;self.materials={};self.chips={};self.views=[{},{}]
-        header=tk.Frame(w,bg='#162732',padx=18,pady=12);header.pack(fill='x')
-        tk.Label(header,text='写剧情',font=('Microsoft YaHei UI',16,'bold'),fg='white',bg='#162732').pack(side='left')
-        self.title=tk.StringVar(w);ttk.Entry(header,textvariable=self.title,width=20).pack(side='left',padx=16)
+        header=tk.Frame(w,bg='#142f38',padx=18,pady=12);header.pack(fill='x')
+        tk.Label(header,text='写剧情',font=('Microsoft YaHei UI',-23,'bold'),fg='white',bg='#142f38').pack(side='left')
+        tk.Label(header,text='片名',fg='white',bg='#142f38').pack(side='left',padx=(24,0))
+        self.title=tk.StringVar(w);ttk.Entry(header,textvariable=self.title,width=13).pack(side='left',padx=8)
         self.look=ttk.Combobox(header,state='readonly',values=PRESETS,width=10);self.look.current(0);self.look.pack(side='left')
         ttk.Button(header,text='试写示例',command=self.sample).pack(side='right')
-        self.mode=ttk.Combobox(header,state='readonly',values=MODES,width=18);self.mode.current(0);self.mode.pack(side='right',padx=10)
+        self.mode=ttk.Combobox(header,state='readonly',values=MODES,width=16);self.mode.current(0);self.mode.pack(side='right',padx=8)
         self.mode.bind('<<ComboboxSelected>>',self.review_mode)
-        menu=ttk.Menubutton(header,text='插入镜头');menu.pack(side='right')
+        menu=ttk.Menubutton(header,text='镜头安排');menu.pack(side='right')
         options=tk.Menu(menu,tearoff=False);menu.config(menu=options)
         for lens in CAMERA+CUTS:options.add_command(label=lens,command=lambda x=lens:self.insert_cue(x))
         options.add_separator()
         for i in range(2):options.add_command(label='指定说话人 '+str(i+1),command=lambda k=i:self.insert_cue('说话人：'+self.names[k].get()))
-        foot=tk.Frame(w,bg='#f3f1eb',padx=16,pady=10);foot.pack(side='bottom',fill='x')
+        foot=tk.Frame(w,bg=paper,padx=16,pady=10);foot.pack(side='bottom',fill='x')
         self.director={}
         self.direct_btn=tk.Button(foot,text='导演编排',command=self.direct,bg='#d9ebe7',fg='#08615d',relief='flat',padx=15,pady=7)
         self.direct_btn.pack(side='right',padx=8)
         self.go=tk.Button(foot,text='创建分镜',command=self.commit,bg='#086e69',fg='white',relief='flat',padx=17,pady=7);self.go.pack(side='right')
-        self.tip=tk.StringVar(w);tk.Label(foot,textvariable=self.tip,bg='#f3f1eb',fg='#086e69',wraplength=470,justify='left').pack(side='left')
-        side=tk.Frame(w,bg='#e2ebe8',padx=13,pady=12);side.pack(side='right',fill='y',padx=(0,14),pady=(14,0))
+        self.tip=tk.StringVar(w);tk.Label(foot,textvariable=self.tip,bg=paper,fg='#086e69',wraplength=550,justify='left').pack(side='left')
+        side=tk.Frame(w,bg='#e2ebe8',padx=15,pady=14);side.pack(side='right',fill='y',padx=(0,16),pady=(14,0))
         tk.Label(side,text='分镜预览',bg='#e2ebe8',fg='#163e3a',font=('Microsoft YaHei UI',12,'bold')).pack(anchor='w')
-        self.preview=ScrolledText(side,state='disabled',wrap='char',width=36,height=10,bg='#e2ebe8',relief='flat',spacing2=3,fg='#203740');self.preview.pack(fill='both',expand=True,pady=6)
-        self.preview.tag_configure('head',foreground='#086e69',font=('Microsoft YaHei UI',10,'bold'))
+        self.preview=ScrolledText(side,state='disabled',wrap='char',width=32,height=10,font=('Microsoft YaHei UI',-15),bg='#e2ebe8',relief='flat',spacing2=4,spacing3=4,fg='#203740');self.preview.pack(fill='both',expand=True,pady=6)
+        self.preview.tag_configure('head',foreground='#086e69',font=('Microsoft YaHei UI',-17,'bold'))
         self.preview.tag_configure('prompt',foreground='#506374')
-        tk.Label(side,text='无台词镜头默认静音。\n编辑分镜可保留视频原声。',justify='left',fg='#45635e',bg='#e2ebe8').pack(anchor='w')
-        left=tk.Frame(w,bg='#f3f1eb',padx=16,pady=12);left.pack(fill='both',expand=True);left.columnconfigure(0,weight=1);left.rowconfigure(6,weight=1)
-        def label(row,t):tk.Label(left,text=t,bg='#f3f1eb',fg='#162732',anchor='w',font=('Microsoft YaHei UI',10,'bold')).grid(row=row,column=0,sticky='ew',pady=3)
-        label(0,'1    左右选图，名字只用于 @，外观写在第二栏')
+        self.detail=tk.BooleanVar(w)
+        tk.Checkbutton(side,text='显示完整构图和动作',variable=self.detail,command=self.refresh,bg='#e2ebe8',fg='#315654').pack(anchor='w')
+        left=tk.Frame(w,bg=paper,padx=16,pady=10);left.pack(fill='both',expand=True);left.columnconfigure(0,weight=1);left.rowconfigure(7,weight=1)
+        def label(row,t):tk.Label(left,text=t,bg=paper,fg='#142f38',anchor='w',font=('Microsoft YaHei UI',-16,'bold')).grid(row=row,column=0,sticky='ew',pady=(7,4))
+        label(0,'1    选人物图，填名字和外貌。第二个人可以不填。')
         for i in range(2):
             f=tk.Frame(left,bg='white',padx=6,pady=5);f.grid(row=i+1,column=0,sticky='ew',pady=3);f.columnconfigure(2,weight=1)
-            thumb=tk.Label(f,text='图'+str(i+1),bg='#edf1f0',fg='#41685e',width=9);thumb.grid(row=0,column=0,rowspan=2,sticky='ns',padx=(0,7));self.thumbs.append(thumb)
+            thumb=tk.Label(f,text='＋ 人物图' if not i else '＋ 第二人',bg='#edf1f0',fg='#41685e',width=9,cursor='hand2');thumb.grid(row=0,column=0,rowspan=2,sticky='ns',padx=(0,7));self.thumbs.append(thumb)
+            thumb.bind('<Button-1>',lambda e,k=i:self.browse(k))
             n=tk.StringVar(w,value='图1' if not i else '');self.names.append(n)
-            ttk.Entry(f,textvariable=n,width=10).grid(row=0,column=1,sticky='ew',padx=3)
-            desc=tk.StringVar(w);self.descs.append(desc);ttk.Entry(f,textvariable=desc,width=16).grid(row=0,column=2,sticky='ew',padx=3)
-            ttk.Button(f,text='插入 @',width=8,command=lambda k=i:self.insert(k)).grid(row=0,column=3,padx=3)
+            desc=tk.StringVar(w);self.descs.append(desc)
+            for col,caption,var in ((1,'名字',n),(2,'外貌（选填）',desc)):
+                field=tk.Frame(f,bg='white');field.grid(row=0,column=col,sticky='ew',padx=3)
+                tk.Label(field,text=caption,bg='white',fg='#51686c').pack(side='left')
+                ttk.Entry(field,textvariable=var,width=9).pack(side='left',fill='x',expand=True)
             ttk.Button(f,text='选图',width=7,command=lambda k=i:self.browse(k)).grid(row=1,column=1,sticky='ew',padx=3,pady=(4,0))
             pick=ttk.Combobox(f,values=['清除图片']+list(self.library),state='readonly',width=15);pick.set('从基准图库选择');pick.grid(row=1,column=2,sticky='ew',padx=3,pady=(4,0));self.picks.append(pick)
             pick.bind('<<ComboboxSelected>>',lambda e,k=i:self.choose(k,self.library.get(self.picks[k].get())))
-            ttk.Button(f,text='人物库',width=8,command=lambda k=i:self.library_pick('人物',k)).grid(row=1,column=3,pady=(4,0))
-        self.scene=tk.StringVar(w);label(3,'2    场景和光影   ·   也可以在剧情末行写「场景：……」')
-        place=tk.Frame(left,bg='#f3f1eb');place.grid(row=4,column=0,sticky='ew',pady=3);place.columnconfigure(0,weight=1)
+            ttk.Button(f,text='人物库',width=7,command=lambda k=i:self.library_pick('人物',k)).grid(row=1,column=3,pady=(4,0))
+        self.scene=tk.StringVar(w);label(3,'2    故事发生在哪里？可以留空，或点「选地点」。')
+        place=tk.Frame(left,bg=paper);place.grid(row=4,column=0,sticky='ew',pady=3);place.columnconfigure(0,weight=1)
         ttk.Entry(place,textvariable=self.scene,width=14).grid(row=0,column=0,sticky='ew',padx=(0,4))
         for col,kind in enumerate(('场景','道具'),1):
             ttk.Button(place,text=kind+'库',width=7,command=lambda k=kind:self.library_pick(k)).grid(row=0,column=col,padx=2)
             chip=tk.Button(place,bg='#daf2e9',fg='#006957',relief='flat',command=lambda k=kind:self.remove_material(k))
             self.chips[kind]=chip
-        label(5,'3    输入 @ 选角色，每行一镜，自动接拍   ·   例如 @小橘 转头说：“今天去哪儿？”')
-        self.text=ScrolledText(left,undo=True,height=5,width=34,wrap='char',relief='flat',padx=12,pady=10,spacing2=5,spacing3=5,font=('Microsoft YaHei UI',12));self.text.grid(row=6,column=0,sticky='nsew',pady=4)
+        label(5,'3    点名字，写动作，再点「加台词」。每行一个镜头。')
+        tools=tk.Frame(left,bg=paper);tools.grid(row=6,column=0,sticky='ew',pady=4)
+        def shortcut(text,command):
+            b=tk.Button(tools,text=text,command=command,relief='flat',bd=0,padx=10,pady=5,bg='#d8ede8',fg='#07695f',cursor='hand2',font=('Microsoft YaHei UI',-15,'bold'))
+            b.pack(side='left',padx=(0,6));return b
+        self.roles=[shortcut('',lambda i=i:self.insert(i)) for i in range(2)]
+        self.line_button=shortcut('加台词',self.add_line)
+        shortcut('下一镜',self.next_shot)
+        self.text=ScrolledText(left,undo=True,height=5,width=34,wrap='char',relief='flat',padx=12,pady=10,spacing2=5,spacing3=5,font=('Microsoft YaHei UI',-18));self.text.grid(row=7,column=0,sticky='nsew',pady=4)
         self.text.tag_configure('mention',foreground='#006957',background='#daf2e9')
         self.text.bind('<<Modified>>',self.changed)
         self.choices=tk.Frame(self.text,bg='#162732',padx=3,pady=3)
         self.text.bind('<Escape>',lambda _:self.choices.place_forget())
         self.text.bind('<Button-1>',lambda _:self.choices.place_forget())
         self.motion=tk.BooleanVar(w,value=False)
-        opts=ttk.Frame(left);opts.grid(row=7,column=0,sticky='ew',pady=4)
         self.clean=tk.BooleanVar(w,value=True)
-        ttk.Checkbutton(opts,text='动作修复 LoRA',variable=self.motion).pack(side='left',padx=8)
-        self.clean_btn=ttk.Checkbutton(opts,text='忽略人物图背景',variable=self.clean,command=self.refresh);self.clean_btn.pack(side='left')
+        extra=ttk.Menubutton(tools,text='更多设置');extra.pack(side='right')
+        self.options=tk.Menu(extra,tearoff=False);extra.config(menu=self.options)
+        self.options.add_checkbutton(label='忽略人物图背景',variable=self.clean,command=self.refresh)
+        self.options.add_checkbutton(label='动作修复 LoRA',variable=self.motion,command=self.refresh)
         self.place_menu=ttk.Menubutton(place,text='选地点',width=7)
         self.place_menu.grid(row=0,column=3,padx=2)
         places=tk.Menu(self.place_menu,tearoff=False);self.place_menu.config(menu=places)
         for label,value in SCENES.items():places.add_command(label=label,command=lambda v=value:self.scene.set(v))
         self.pace=tk.BooleanVar(w,value=False)
-        ttk.Checkbutton(opts,text='样片节奏',variable=self.pace,command=self.refresh).pack(side='left',padx=6)
+        self.options.add_checkbutton(label='样片节奏',variable=self.pace,command=self.refresh)
         self.look.bind('<<ComboboxSelected>>',self.refresh)
         for field in self.names+self.descs+[self.scene,self.title]:field.trace_add('write',self.schedule)
         self.title.set('我的短片')
@@ -387,6 +401,27 @@ class Writer:
         if self.text.get('insert-1c','insert') in ('@','＠'):self.text.delete('insert-1c','insert')
         self.choices.place_forget();self.text.insert('insert','@'+name+' ');self.text.focus_set();self.text.see('insert')
 
+    def add_line(self):
+        box=self.text
+        selected=box.tag_ranges('sel')
+        start,end=selected or ('insert','insert')
+        text=box.get(start,end)
+        if '\n' in text:
+            self.tip.set('请一次选中一行里的台词。');return
+        before=box.get(f'{start} linestart',start).rstrip()
+        prefix='' if before.endswith(('：',':')) else '：' if re.search(SPEECH+r'$',before) else '说：'
+        box.edit_separator()
+        box.mark_set('insert',start)
+        if selected:box.delete(*selected)
+        box.insert('insert',prefix+'“'+text+'”')
+        if not text:box.mark_set('insert','insert-1c')
+        box.edit_separator();box.focus_set();box.see('insert')
+
+    def next_shot(self):
+        box=self.text
+        box.mark_set('insert','insert lineend')
+        box.insert('insert','\n');box.focus_set();box.see('insert')
+
     def menu(self):
         self.choices.place_forget()
         if self.text.get('insert-1c','insert') not in ('@','＠'):return
@@ -413,7 +448,14 @@ class Writer:
         if self.pending:self.win.after_cancel(self.pending);self.pending=None
         p=self.preview;p.config(state='normal');p.delete('1.0','end');self.text.tag_remove('mention','1.0','end')
         data=self.data();self.go.config(state='disabled')
-        self.clean_btn.config(state='disabled' if data['direct'] else 'normal')
+        for i,name in enumerate(data['names']):
+            chip=self.roles[i]
+            if not name:chip.pack_forget();continue
+            chip.config(text='@'+name[:7]+('…' if len(name)>7 else ''))
+            if not chip.winfo_manager():
+                after=self.roles[1] if not i and self.roles[1].winfo_manager() else self.line_button
+                chip.pack(side='left',padx=(0,6),before=after)
+        self.options.entryconfigure(0,state='disabled' if data['direct'] else 'normal')
         self.place_menu.config(state='disabled' if data['direct'] else 'normal')
         try:
             for name in data['names']+['图1','图2','图片1','图片2']:
@@ -426,27 +468,33 @@ class Writer:
             for i,(_,person,_,line) in enumerate(entries,1):
                 shot=plan['shots'][i-1]
                 info='原图开场' if data['direct'] else '开场构图'
-                if shot.get('chain'):info='接上一镜末帧 → 结束图'
+                if shot.get('chain'):info='接上一镜末帧'
                 elif i>1:info='切镜 · 新开场'
                 elif shot['still_mode']=='compose' and '场景' in plan['material_images']:info+=' · 使用场景图'
                 for letter in 'AB':
                     if shot.get('view_'+letter):info+=' '+data['names']['AB'.index(letter)]+shot['view_'+letter]
                     if shot.get('profile' if letter=='A' else 'profile_B'):info+='（补侧面）'
                 info+=f' · {clip_range(shot)[1]/24:.2f} 秒'
-                p.insert('end',info+'\n')
                 p.insert('end',f'{i:02}    '+(person+' 说' if person else '无台词，静音')+'\n','head')
-                if shot['still_mode']=='compose':p.insert('end',('结束构图：' if shot.get('chain') else '首帧构图：')+shot['frame']+'\n','prompt')
-                p.insert('end','动态动作：'+shot['action']+'\n','prompt')
                 if line:p.insert('end','“'+line+'”\n')
-                p.insert('end','\n')
-            count=sum(s['still_mode']=='compose' for s in plan['shots'])
-            hint='同框直拍保留原图机位。' if data['direct'] else f'需重画 {count} 张首帧。'
+                if self.detail.get() and shot['still_mode']=='compose':
+                    p.insert('end',('结束构图：' if shot.get('chain') else '首帧构图：')+shot['frame']+'\n','prompt')
+                action=shot['action'] if self.detail.get() else display_action(shot)
+                p.insert('end',action+'\n','prompt')
+                p.insert('end',info+'\n\n','prompt')
+            hint='创建分镜后还可以改，不会立刻做视频。'
             warning=scene_warning(plan,scene)
             if any(s.get('chain') for s in plan['shots']):
-                hint='默认接上镜末帧，预演展示结束图。要重新开场，在行首加【切镜】。'
+                hint='下一镜会接着拍。要换场，点「镜头安排」选切镜。'
             if warning:hint+=' 注意：'+warning
-            self.tip.set(f'{len(entries)} 镜，约 {secs:.1f} 秒。'+hint+'创建后可在“编辑分镜”修改构图与动作，不启动推理。');self.go.config(state='normal')
-        except ValueError as e:self.tip.set(str(e));p.insert('end','也可以点「导演编排」，写一段故事，让本地模型安排机位和表演。\n\n选一张同框图，或给两人各选一张图。\n\n@小橘 看向窗外，说：“雨停了。”\n@青禾 收起伞，点点头。\n\n场景：傍晚的车站，暖色逆光。')
+            self.tip.set(f'{len(entries)} 镜，约 {secs:.1f} 秒。'+hint);self.go.config(state='normal')
+        except ValueError as e:
+            self.tip.set(str(e))
+            name=data['names'][0] or '图1'
+            p.insert('end','可以这样写\n','head')
+            p.insert('end',f'@{name} 看向窗外，说：“雨停了。”\n@{name} 收起伞，朝门口走去。\n\n')
+            p.insert('end','只有大致想法？\n','head')
+            p.insert('end','选好人物图，点「导演编排」，让本地模型帮你安排机位和表演。')
         p.config(state='disabled')
 
     def sample(self):
@@ -454,7 +502,7 @@ class Writer:
             if not self.text.get('1.0','end-1c').strip():
                 self.text.insert('1.0','@图1 轻轻点头，望向窗外。')
                 self.refresh()
-            self.tip.set('请选一张自己的角色图。选同框图直接开拍，可用原图做单镜静帧预演。')
+            self.tip.set('点第一行的「选图」，选一张人物图就能试写。')
             return
         if (any(self.paths) or self.materials or self.text.get('1.0','end-1c').strip()) and not messagebox.askyesno('试写示例','用示例替换当前输入？已保存的作品不变。',parent=self.win):return
         for kind in list(self.materials):self.remove_material(kind)

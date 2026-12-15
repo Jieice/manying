@@ -53,6 +53,7 @@ class DeskTest(unittest.TestCase):
         self.errors = []
         self.enterContext(patch.object(messagebox, 'showerror', side_effect=lambda *a, **k: self.errors.append(a)))
         self.enterContext(patch.object(messagebox, 'askokcancel', return_value=True))
+        self.enterContext(patch.object(messagebox, 'showinfo'))
         init = tk.Toplevel.__init__
         def hidden(win, *a, **kw):
             init(win, *a, **kw)
@@ -65,8 +66,8 @@ class DeskTest(unittest.TestCase):
         self.app = desk.Desk(self.root)
         self.root.update()
 
-    def hit(self, label):
-        button = next(w for w in widgets(self.root) if isinstance(w, (tk.Button, ttk.Button)) and w['text'] == label)
+    def hit(self, label, parent=None):
+        button = next(w for w in widgets(parent or self.root) if isinstance(w, (tk.Button, ttk.Button)) and w['text'] == label)
         self.assertNotEqual(str(button['state']), 'disabled')
         button.invoke()
         self.root.update()
@@ -79,6 +80,95 @@ class DeskTest(unittest.TestCase):
             self.assertFalse(self.errors)
             self.assertLess(time.monotonic(), end)
             time.sleep(.02)
+
+    def test_simple_start(self):
+        app=self.app
+        self.assertTrue(app.home.visible())
+        self.hit('把小说做成视频')
+        self.assertEqual(app.home.page,'novel')
+        app.home.editor.insert('1.0','雨越下越大。')
+        self.root.update()
+        self.hit('回到首页')
+        self.hit('继续写刚才的小说')
+        self.assertEqual(app.home.editor.get('1.0','end-1c'),'雨越下越大。')
+        with patch.object(app,'start') as start:
+            self.hit('帮我安排镜头')
+            start.assert_called_once_with('plan')
+        self.hit('专业模式')
+        self.assertFalse(app.home.visible())
+        self.assertEqual(app.text.get('1.0','end-1c'),'雨越下越大。')
+        self.hit('简易模式')
+        self.assertEqual(app.home.page,'novel')
+        with patch.object(messagebox,'askyesno',return_value=False) as confirm:
+            app.close()
+            self.hit('回到首页',app.home.frame)
+            self.hit('写个小故事',app.home.frame)
+            self.assertEqual(confirm.call_count,2)
+            self.assertEqual(app.home.source(),'雨越下越大。')
+
+    def test_story_shortcuts(self):
+        home=self.app.home
+        self.wait_for(lambda: home.timer is None)
+        self.hit('跟着示例试一次',home.frame)
+        window=next(w for w in widgets(self.root) if isinstance(w,tk.Toplevel))
+        box=next(w for w in widgets(window) if isinstance(w,tk.Text) and w['state']=='normal')
+        self.assertIn('@图1',box.get('1.0','end'))
+        box.delete('1.0','end')
+        path=self.base/'阿澄.png'
+        Image.new('RGB',(960,544),'blue').save(path)
+        with patch.object(story_writer.filedialog,'askopenfilename',return_value=str(path)):
+            self.hit('选图',window)
+        self.hit('@阿澄',window)
+        box.insert('insert','转头说')
+        self.hit('加台词',window)
+        box.insert('insert','雨停了。')
+        self.hit('下一镜',window)
+        self.hit('@阿澄',window)
+        box.insert('insert','走吧。')
+        box.tag_add('sel','insert-3c','insert')
+        self.hit('加台词',window)
+        self.assertEqual(box.get('1.0','end-1c'),'@阿澄 转头说：“雨停了。”\n@阿澄 说：“走吧。”')
+        self.wait_for(lambda: any(isinstance(w,tk.Button) and w['text']=='创建分镜' and w['state']=='normal' for w in widgets(window)))
+        self.hit('创建分镜',window)
+        shots=desk.read(self.app.job/'分镜.json')['shots']
+        self.assertEqual([s['line'] for s in shots],['雨停了。','走吧。'])
+        self.assertTrue(shots[1]['chain'])
+        self.hit('回到首页',home.frame)
+        self.hit('全部作品',home.frame)
+        self.wait_for(lambda:home.timer is None)
+        query=next(w for w in widgets(home.frame) if isinstance(w,tk.Entry))
+        query.insert(0,'查无此片')
+        self.assertTrue(any(isinstance(w,tk.Button) and w['text']=='没有找到作品' for w in widgets(home.frame)))
+        query.delete(0,'end');query.insert(0,'我的短片')
+        self.hit('打开作品',home.frame)
+        self.assertEqual(home.page,'project')
+
+    def test_novel_stop_and_recover(self):
+        home=self.app.home
+        self.hit('把小说做成视频',home.frame)
+        novel=self.base/'短篇.txt'
+        novel.write_text('站台上只剩下最后一班车。','utf8')
+        with patch.object(desk.filedialog,'askopenfilename',return_value=str(novel)):
+            self.hit('打开小说文件',home.frame)
+        def pending(job,mode,count,note,*args):
+            note.live(('采样 2/4 步',(2,4)))
+            if desk.STOP.wait(5):raise InterruptedError('已停止')
+        self.addCleanup(desk.STOP.clear)
+        with patch.object(desk,'work',side_effect=pending):
+            self.hit('帮我安排镜头',home.frame)
+            self.wait_for(lambda:str(home.bar['mode'])=='determinate')
+            self.assertEqual((home.bar['value'],home.bar['maximum']),(2,4))
+            self.hit('停止制作',home.frame)
+            self.wait_for(lambda:not self.app.busy)
+        self.assertEqual(home.page,'project')
+        job=self.app.job
+        self.assertEqual((job/'原文.txt').read_text('utf8'),novel.read_text('utf8'))
+        with patch.object(desk,'work',side_effect=lambda *_:desk.save(job/'分镜.json','{')), patch.object(messagebox,'showerror') as error:
+            self.hit('帮我安排镜头',home.frame)
+            self.wait_for(lambda:not self.app.busy)
+            error.assert_called_once()
+        self.assertEqual(home.page,'home')
+        self.assertTrue((job/'原文.txt').exists())
 
     def test_first_run(self):
         os.environ['MANYING_PROJECTS'] = str(self.base / '只读覆盖')
@@ -336,7 +426,8 @@ class DeskTest(unittest.TestCase):
     def test_dialogue_movie(self):
         if not all(shutil.which(tool) for tool in (edit.FF, edit.PROBE)):
             self.skipTest('对白合成需要 FFmpeg 与 ffprobe')
-        self.hit('写剧情')
+        home=self.app.home
+        self.hit('写个小故事',home.frame)
         window = next(w for w in widgets(self.root) if isinstance(w, tk.Toplevel))
         box = next(w for w in widgets(window) if isinstance(w, tk.Text) and w['state']=='normal')
         box.insert('1.0', '@图1 背对镜头，@图2 拍了拍 @图1 的肩膀，轻声说：“走吧。”然后 @图1 转身，轻声说：‘好。’')
@@ -345,9 +436,9 @@ class DeskTest(unittest.TestCase):
             Image.new('RGB', (960, 544), color).save(path)
             with patch.object(story_writer.filedialog, 'askopenfilename', return_value=str(path)):
                 [w for w in widgets(window) if isinstance(w, ttk.Button) and w['text']=='选图'][number-1].invoke()
-        self.hit('创建分镜')
+        self.hit('创建分镜',window)
         job = self.app.job
-        self.hit('编辑分镜')
+        self.hit('编辑分镜',home.frame)
         self.hit('下一镜')
         self.hit('保存全部修改')
         with patch.object(desk.filedialog, 'askdirectory', return_value=str(job)):
@@ -392,9 +483,19 @@ class DeskTest(unittest.TestCase):
 
         with patch.object(render, 'engine') as engine, patch.object(render, 'submit', side_effect=submit):
             engine.return_value.__enter__.return_value = ('', work, None)
-            self.hit('生成动态成片')
+            self.hit('生成动态成片',home.frame)
+            self.assertEqual(home.page,'busy')
             self.wait_for(lambda: not self.app.busy)
         self.assertEqual(self.app.tracker.result, '完成', self.app.log.get('1.0', 'end'))
+        self.assertEqual(home.page,'project')
+        with patch.object(os,'startfile') as player:
+            self.hit('播放成片',home.frame)
+            player.assert_called_once_with(str(job/'成片.mp4'))
+        self.hit('回到首页',home.frame)
+        self.wait_for(lambda:home.timer is None)
+        self.hit('我的短片',home.frame)
+        self.assertEqual(self.app.job,job)
+        self.assertEqual(home.page,'project')
         self.assertEqual(calls, [('首帧', 0), ('首帧', 1), ('视频', 0), ('视频', 1)])
         timeline = desk.read(job/'成片时间线.json')
         self.assertEqual([(r['start_frame'], r['frames']) for r in timeline], [(0, 158), (158, 158)])
@@ -423,7 +524,7 @@ class DeskTest(unittest.TestCase):
         root=self.base/'剪映草稿'
         root.mkdir()
         with patch.object(jianying,'draft_root',return_value=root), patch.object(config,'VOICE_BASE',self.base):
-            self.hit('导出剪映草稿')
+            self.hit('导出剪映草稿',home.frame)
             self.wait_for(lambda: not self.app.busy)
         self.assertTrue(self.app.tracker.result.startswith('剪映草稿已保存'), self.app.log.get('1.0','end'))
         folder=Path((job/'剪映草稿.txt').read_text('utf8'))
@@ -477,7 +578,7 @@ class DeskTest(unittest.TestCase):
         self.assertEqual(app.next_button['text'], '首帧配音预演')
         if not all(shutil.which(tool) for tool in (edit.FF, edit.PROBE)):
             self.skipTest('静帧预演需要 FFmpeg 与 ffprobe')
-        app.next_button.invoke()
+        self.hit('只看图片预演',app.home.frame)
         self.wait_for(lambda: not app.busy)
         self.assertIn('完成', app.status.get(), app.log.get('1.0', 'end'))
         self.assertTrue((app.job / '预演.mp4').is_file())

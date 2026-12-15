@@ -55,6 +55,16 @@ def role_labels(names):
     return ('左侧角色','右侧角色') if names[1] else ('参考图中的角色','')
 
 
+def display_action(shot):
+    # 仅在界面显示角色名，传给模型的描述仍按参考图位置指认人物。
+    action=shot['action']
+    names=shot.get('role_names')
+    if not isinstance(names,list) or len(names)!=2 or not all(isinstance(v,str) for v in names):return action
+    roles={label:name for label,name in zip(role_labels(names),names) if name and label}
+    if not roles:return action
+    return re.sub('|'.join(roles),lambda m:roles[m[0]],action)
+
+
 def speech_action(act,labels,who,obj):
     speaker=labels[who]
     tone=re.search(TONE+'$',act)

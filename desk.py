@@ -34,7 +34,7 @@ class Desk:
         icon=ROOT/'lantern.ico'
         if icon.is_file():
             root.iconbitmap(str(icon))
-        root.title('漫影助手  ·  本地漫剧')
+        root.title('漫影创作台')
         root.geometry(f'{min(1040,root.winfo_screenwidth()-40)}x{min(760,root.winfo_screenheight()-90)}');root.minsize(900,620);root.configure(bg=PAPER)
         root.option_add('*Font',('Microsoft YaHei UI',10))
         self.job=None
@@ -61,6 +61,7 @@ class Desk:
             Follow(root)
         self.setup_button=tk.Button(top,text='环境设置',command=self.settings,bg=INK,fg='white',relief='flat',padx=8,pady=5,cursor='hand2')
         self.setup_button.pack(side='right')
+        tk.Button(top,text='简易模式',command=lambda:self.home.show(),bg=INK,fg='white',relief='flat',padx=9,pady=5,cursor='hand2').pack(side='right')
         link=tk.Button(top,text='视频跟随',command=follow,bg=TEAL,fg='white',relief='flat',padx=14,pady=5,cursor='hand2')
         link.pack(side='right',padx=(0,12));self.buttons.append(link)
         tk.Button(top,text='模型库',command=library,bg=TEAL,fg='white',relief='flat',padx=14,pady=5,cursor='hand2').pack(side='right',padx=16)
@@ -180,9 +181,15 @@ class Desk:
         workspace.pack(fill='both',expand=True,before=self.input_hint)
         root.update_idletasks()
         root.minsize(max(900,root.winfo_reqwidth()),max(620,root.winfo_reqheight()-workspace.winfo_reqheight()+more.winfo_reqheight()))
+        from home import Home
+        self.home=Home(self,top,main,JOBS,materials,follow)
         root.protocol('WM_DELETE_WINDOW',self.close)
         self.poll_timer=root.after(150,self.poll)
-        root.bind('<Destroy>',lambda e:root.after_cancel(self.poll_timer) if e.widget is root else None,add='+')
+        def cleanup(event):
+            if event.widget is root:
+                self.home.cancel_scan()
+                root.after_cancel(self.poll_timer)
+        root.bind('<Destroy>',cleanup,add='+')
 
     def estimate(self,*_):
         n=self.count.get()
@@ -210,8 +217,17 @@ class Desk:
         if first:
             try:config.write_local(dict.fromkeys(config.ENV,''),None)
             except (OSError,ValueError) as exc:self.say(f'未写入初始配置，{exc}')
-        if first or error:
-            self.settings(first=first)
+        if error:self.settings()
+        elif first:
+            from home import button, label
+            win=tk.Toplevel(self.root);win.title('欢迎使用漫影');win.transient(self.root);win.grab_set()
+            win.configure(bg=PAPER,padx=26,pady=24)
+            label(win,'从一张人物图开始',24,INK,True).pack(anchor='w')
+            label(win,'点「暂不设置」就能写故事、选人物、试排镜头。\n需要自动拆镜或做视频时，再到右上角「设置」检查本机引擎。',16,wraplength=500).pack(pady=18)
+            def configure():
+                win.destroy();self.settings(first=True)
+            button(win,'暂不设置',win.destroy,True).pack(side='right')
+            button(win,'现在设置',configure).pack(side='right',padx=10)
         self.update_setup(False)
 
     def settings(self,first=False):
@@ -220,6 +236,7 @@ class Desk:
     def update_setup(self,restart):
         self.restart=restart
         if restart:
+            if self.home.visible() and self.home.page!='busy':self.home.settings_button.config(text='设置（重开生效）')
             self.setup_button.config(text='环境设置 · 重开生效')
             self.say('已保存设置。重开漫影后使用新路径，当前任务不受影响。')
             return
@@ -252,13 +269,11 @@ class Desk:
         if not file or not file.is_file():
             return 1,name,'原文已就绪，可自动拆镜，也可以点写剧情手动编排。','生成分镜',lambda:self.start('plan')
         plan=read(file);name=plan.get('title') or name
-        def fresh(filename):
-            path=self.job/filename
-            return path.is_file() and path.stat().st_size>0 and path.stat().st_mtime_ns>=file.stat().st_mtime_ns
-        complete=all((self.job/'首帧'/f'{i:02}.png').is_file() for i in range(1,len(plan['shots'])+1))
-        if complete and fresh('成片.mp4'):
+        from home import project_stage
+        stage=project_stage(self.job,plan)
+        if stage==4:
             return 4,name,'成片已输出，可播放或继续编辑分镜。','播放成片',lambda:self.open('成片.mp4')
-        if complete and fresh('预演.mp4'):
+        if stage==3:
             return 3,name,'预演已完成，确认构图和台词后就可以出片。','生成动态成片',lambda:self.start('movie')
         return 2,name,'可先预演静帧和声音，也可直接生成动态成片。','首帧配音预演',lambda:self.start('preview')
 
@@ -282,6 +297,8 @@ class Desk:
             else:
                 bg=DISABLED;fg=INK;muted=MUTED
             card.config(bg=bg);title_label.config(bg=bg,fg=fg);note_label.config(bg=bg,fg=muted)
+        if self.job and not self.busy and hasattr(self,'home') and self.home.visible() and self.home.page!='busy':
+            self.home.project()
 
     def clear(self):
         if self.job:self.default_voice.set(SYSTEM if self.look.get()=='经典二维' else self.novel_voice)
@@ -299,6 +316,7 @@ class Desk:
                 text=source_text(Path(path))
                 self.clear();self.text.insert('1.0',text);self.story_title=f'{Path(path).name}    /    {len(text)} 字，可删减后生成';self.show_input()
                 self.refresh_workflow()
+                if self.home.visible():self.home.novel()
             except Exception as e:messagebox.showerror('读取失败',str(e))
 
     def chapter(self):
@@ -336,15 +354,20 @@ class Desk:
     def load_job(self,job):
         if job.resolve().parent!=JOBS.resolve() or not (job/'原文.txt').is_file():
             messagebox.showerror('作品目录无效','请从作品目录选择已有项目。');return
-        self.clear();self.job=job;self.text.insert('1.0',(job/'原文.txt').read_text('utf-8-sig'));self.text.config(state='disabled')
+        try:
+            original=(job/'原文.txt').read_text('utf-8-sig')
+            plan=check_plan(read(job/'分镜.json')) if (job/'分镜.json').is_file() else None
+        except (ValueError,OSError,TypeError,KeyError,AttributeError) as exc:
+            messagebox.showerror('作品未打开',f'读取作品失败，请检查原文和分镜。\n{exc}',parent=self.root);return
+        self.clear();self.job=job;self.text.insert('1.0',original);self.text.config(state='disabled')
         name=job.name
-        if (job/'分镜.json').is_file():
-            plan=read(job/'分镜.json');name=plan.get('title') or name
+        if plan:
+            name=plan.get('title') or name
             self.look.set(plan.get('look','经典二维'));self.look.config(state='disabled')
             self.count.set(len(plan['shots']));self.spin.config(state='disabled')
         self.story_title=f'{name}    /    {job.name}    /    续做模式，原文只读';self.show_input();self.status.set('已载入作品，原文只读。')
         self.say(f'当前作品：{job.name}。如需替换原文，请新建作品。')
-        if (job/'剧情草稿.json').is_file() and (job/'分镜.json').is_file() and plan.get('story_input'):
+        if (job/'剧情草稿.json').is_file() and plan and plan.get('story_input'):
             shots=plan['shots']
             if any(not s.get('role_names') for s in shots):
                 self.say('旧分镜可能把角色名画进画面或读出动作。点「写剧情」再「另存为新作品」应用新规则，原作品保留。')
@@ -362,8 +385,11 @@ class Desk:
             except (RuntimeError, OSError, ValueError, KeyError) as exc:
                 self.say(f'看片页未刷新，{exc}');return
         if (file and not self.job) or not path.exists():
-            self.say('还没有这个文件，请完成相应制作步骤。');return
-        os.startfile(str(path))
+            self.say('还没有这个文件，请完成相应制作步骤。')
+            if self.home.visible():messagebox.showinfo('文件未找到','请检查作品文件夹，或重新制作所需的视频。')
+            return
+        try:os.startfile(str(path))
+        except OSError as exc:messagebox.showerror('打开失败',str(exc),parent=self.root)
 
     def edit(self):
         if not self.job or not (self.job/'分镜.json').exists():
@@ -684,6 +710,9 @@ class Desk:
             what=('分镜、首帧与静帧配音预演。\n原生对白在预演中用临时配音，成片使用视频原声' if mode=='preview' else
                   '普通版动态成片（640×352，原生对白 4 步，其他镜头 2 步）。\n'
                   '如需高清，请先完成预演，再到「更多工具与样片」选择「原生768p」，可继续做「1080p二采」')
+            if self.home.visible():
+                what=('图片预演。人物不会动，台词用临时配音' if mode=='preview' else
+                      '动态成片。人物会动，对白使用视频原声。普通画质为 640×352，高清选项在专业模式里')
             if not messagebox.askokcancel('确认本机制作',f'本次共 {n} 镜，制作{what}。\n已有内容会复用。请先确认没有其他任务占用显卡。\n制作时会大量使用显存与内存，是否继续？'):return
         if mode=='plan' and self.job and (self.job/'分镜.json').is_file():
             self.say('本作品已有分镜，请编辑分镜。若要重新拆镜，请复制原文后新建作品。');return
@@ -698,6 +727,7 @@ class Desk:
         self.tracker=TaskStatus();self.status.set(self.tracker.text())
         self.busy=True;STOP.clear();self.progress.configure(mode='indeterminate',value=0,maximum=100);self.progress.start(15);self.stop.config(state='normal');self.spin.config(state='disabled')
         for b in self.buttons:b.config(state='disabled')
+        if self.home.visible():self.home.working()
         def notify(msg):self.events.put(msg)
         notify.live=self.events.put
         def task():
@@ -724,6 +754,7 @@ class Desk:
                     self.progress.stop();self.progress.config(mode='determinate',maximum=total,value=current)
                 elif str(self.progress['mode'])!='indeterminate':
                     self.progress.config(mode='indeterminate',maximum=100,value=0);self.progress.start(15)
+                self.home.update_progress()
                 continue
             self.status.set(self.tracker.text(done=True))
             self.busy=False;self.stop.config(state='disabled');self.progress.stop()
@@ -732,13 +763,18 @@ class Desk:
             if not (self.job/'分镜.json').exists():self.spin.config(state='readonly');self.look.config(state='readonly');self.estimate()
             else:
                 try:
-                    plan=read(self.job/'分镜.json')
+                    plan=check_plan(read(self.job/'分镜.json'))
                     self.count.set(len(plan['shots']))
                     self.story_title=f"{plan.get('title') or self.job.name}    /    {self.job.name}    /    续做模式，原文只读"
                     if self.text.frame.winfo_manager():self.title.config(text=self.story_title)
-                except (OSError,ValueError,KeyError):
-                    self.say('分镜文件无法读取，请检查作品目录。');self.show_log();continue
+                except (OSError,ValueError,KeyError,TypeError,AttributeError):
+                    self.clear();self.say('分镜文件无法读取，请检查作品目录。');self.show_log()
+                    if self.home.visible():
+                        self.home.landing()
+                        messagebox.showerror('分镜未打开','分镜文件无法读取，原文仍在作品目录里。',parent=self.root)
+                    continue
             self.refresh_workflow()
+            self.home.finish()
             if self.tracker.result.startswith('制作暂停'):self.show_log()
         if self.busy:
             current=self.tracker.text()
@@ -751,7 +787,7 @@ class Desk:
     def close(self):
         if self.busy:
             if messagebox.askyesno('任务运行中','要停止本次制作吗？释放显存后可关闭。'):self.cancel()
-        else:self.root.destroy()
+        elif self.home.replace_ok():self.root.destroy()
 
 
 if __name__=='__main__':
