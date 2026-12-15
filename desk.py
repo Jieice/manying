@@ -10,7 +10,7 @@ import os
 from copy import deepcopy
 import queue
 from task_status import TaskStatus
-from direction import script_input
+from direction import script_input, set_talker
 import threading
 import traceback
 import tkinter as tk
@@ -445,7 +445,7 @@ class Desk:
             ttk.Label(timing,text=label).pack(side='left');v=tk.StringVar(value='0')
             ttk.Entry(timing,textvariable=v,width=5).pack(side='left',padx=6);return v
         start=frame_entry('入点帧');duration=frame_entry('保留帧数')
-        ttk.Label(timing,text='每秒 24 帧，保留 0 代表用到结尾。对白用视频原声。').pack(side='left')
+        ttk.Label(timing,text='每秒 24 帧，保留 0 表示到结尾。对白预演用临时配音，成片用视频原声。').pack(side='left')
         effects=ttk.Frame(panel);effects.pack(fill='x',padx=16,pady=2)
         motion=tk.BooleanVar(dlg);ttk.Checkbutton(effects,text='动作连贯修复 LoRA',variable=motion).pack(side='left')
         talk=ttk.Combobox(effects,values=NAMES[:2],width=8,state='disabled');talk.pack(side='right')
@@ -511,7 +511,7 @@ class Desk:
             else:s.pop('image_model',None)
             if motion.get():s['motion_repair']=True
             else:s.pop('motion_repair',None)
-            if s.get('cast_a'):s['talker']=('B' if talk.current()==1 else 'A') if s['voice']=='对白' else ''
+            if s.get('cast_a'):set_talker(s,('B' if talk.current()==1 else 'A') if s['voice']=='对白' else '')
             try:clip_range(s)
             except ValueError as exc:
                 messagebox.showerror('剪辑范围',str(exc),parent=dlg);return False
@@ -670,7 +670,7 @@ class Desk:
         if mode=='mix' and not self.job:
             self.say('请先继续一个已有动态素材的作品。');return
         if mode in ('preview','movie'):
-            what=('分镜、首帧与静帧配音预演' if mode=='preview' else
+            what=('分镜、首帧与静帧配音预演。\n原生对白在预演中用临时配音，成片使用视频原声' if mode=='preview' else
                   '普通版动态成片（640×352，原生对白 4 步，其他镜头 2 步）。\n'
                   '如需高清，请先完成预演，再到「更多工具与样片」选择「原生768p」，可继续做「1080p二采」')
             if not messagebox.askokcancel('确认本机制作',f'本次共 {n} 镜，制作{what}。\n已有内容会复用。请先确认没有其他任务占用显卡。\n制作时会大量使用显存与内存，是否继续？'):return

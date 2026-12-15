@@ -8,6 +8,8 @@ TURN=re.compile('回头|转头|回过头|转过头|转过身|转身|回身')
 CUTS=('切镜','转场','闪回')
 CAMERA=('第一人称','第三人称','背面','侧面','正面','过肩','俯拍','仰拍','远景','全景','中景','近景','特写','固定镜头','缓慢推进','拉远','跟拍','横移')
 SPEECH=r'(?:开口说|说道|说着|说|问道|询问|问|回答道|回答|答道|答|回应|喊道|喊|叫道|道)'
+OBJECT_CUE=re.compile(r'(?:对着?|向|跟|朝着?|看着|望着|盯着|拉住|靠近|走到|问|告诉|喊住|提醒|[递交送还]给了?|指着|拍了拍|牵着)\s*$')
+TONE=r'(?:笑着|轻声|低声|小声|大声)'
 
 
 def script_input(text):
@@ -41,12 +43,42 @@ def dialogue(text,refs):
             cue=re.search(r'【[^】]+】|'+refs.pattern,text[right:quotes[n+1][0]])
             if not cue:raise ValueError('下一句台词前再写一次 @说话人。')
             end=right+cue.start()
-        yield text[offset:left],text[left+1:right-1].strip(),text[right:end].strip('，、, ；;')
+        after=text[right:end].strip('，、, ；;')
+        # 只去掉两句之间独立的连接词，保留引号内的原话和句后的表演。
+        if n+1<len(quotes):
+            after=re.sub(r'(^|[，,。；;！？])\s*(?:然后|随后|紧?接着)$','',after).strip()
+        yield text[offset:left],text[left+1:right-1].strip(),after
         offset=end
 
 
 def role_labels(names):
     return ('左侧角色','右侧角色') if names[1] else ('参考图中的角色','')
+
+
+def speech_action(act,labels,who,obj):
+    speaker=labels[who]
+    tone=re.search(TONE+'$',act)
+    if tone:act=act[:tone.start()].rstrip(' ，,')
+    if act==speaker:return speaker+(tone[0] if tone else '自然地')+'开口。'
+    if obj:
+        # 将「对某人说」拆成朝向和开口两个动作，换说话人时只改后者。
+        act=re.sub(speaker+r'\s*(?:对着?|朝着?|向|跟)\s*'+labels[1-who]+'$',speaker+'面向'+labels[1-who],act)
+    if act.endswith(speaker) and act[:-len(speaker)].rstrip().endswith(('。','！','？','，',',')):
+        act=act[:-len(speaker)].rstrip(' ，,')
+    elif not (tone or obj):return act
+    sep='' if not act or act.endswith(('。','！','？')) else '，'
+    return act+sep+speaker+(tone[0] if tone else '')+'开口。'
+
+
+def set_talker(shot,talker):
+    old=shot.get('talker')
+    if old and talker and old!=talker and shot.get('role_names') and shot.get('cast_b'):
+        labels=role_labels(shot['role_names'])
+        # 只改独立的说话提示，保留动作主客体、朝向以及原台词。
+        cue=re.compile(r'(^|[，。！？])'+labels['AB'.index(old)]+r'(?=(?:自然地|'+TONE+r')?开口。)')
+        for key in ('action','frame'):
+            shot[key]=cue.sub(lambda m:m[1]+labels['AB'.index(talker)],shot[key])
+    shot['talker']=talker
 
 
 def bind_roles(text,refs,tags,names):
@@ -80,7 +112,7 @@ def direction(before,after,refs,tags,names):
     if explicit:who=explicit[0]
     elif matches:
         last=matches[-1]
-        obj=len(matches)>1 and bool(re.search(r'(?:对着?|向|跟|朝着?|看着|看向|望着|望向|盯着|拉住|靠近|走到|问|询问|告诉|喊住|提醒)\s*$',before[:last.start()]))
+        obj=len(matches)>1 and bool(OBJECT_CUE.search(before[:last.start()]))
         who=tags[matches[-2 if obj else -1][1]]
     else:
         suffix=refs.search(after)

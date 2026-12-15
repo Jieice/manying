@@ -9,6 +9,7 @@ from pathlib import Path
 from tkinter import messagebox, ttk
 from unittest.mock import patch
 
+import numpy as np
 from PIL import Image
 
 import desk
@@ -235,6 +236,179 @@ class DeskTest(unittest.TestCase):
                 resample.produce(job, resample.FULL_HD, lambda msg: None, only=2)
             self.assertEqual(engine.call_count, 3)
         self.assertEqual(calls, [(1344, '01'), (1344, '02'), (1920, '01'), (1920, '02'), (1920, '02')])
+
+    def test_dialogue_roles(self):
+        data = dict(names=['阿澄', '小橘'], paths=['A', 'B'], descs=['', ''], direct=False,
+                    title='雨巷', look='经典二维', scene='', motion=False)
+        for line, talker in [
+            ('@小橘 把伞递给 @阿澄 说：“拿好。”', 'B'),
+            ('@阿澄 指着 @小橘 说：“看你。”', 'A'),
+            ('@阿澄 把信交给 @小橘，轻声问：“行吗？”', 'A'),
+            ('@小橘 递给 @阿澄 一把雨伞，说：“拿好。”', 'B'),
+            ('@阿澄 点头，@小橘 回答：“好。”', 'B'),
+            ('@小橘 把伞递给 @阿澄，@阿澄 回答：“谢谢。”', 'A'),
+            ('【说话人：阿澄】@小橘 把伞递给 @阿澄。“谢谢。”', 'A'),
+            ('“知道了。”@小橘 说。', 'B'),
+        ]:
+            with self.subTest(line=line):
+                shot = story_writer.parse(dict(data, script=line))[0]['shots'][0]
+                self.assertEqual(shot['talker'], talker)
+        for join in ['然后', '接着，', '随后', '紧接着', '，然后，']:
+            with self.subTest(join=join):
+                script = f'@小橘 说：“然后呢？”{join} @阿澄 回头说：‘走吧。’'
+                first, second = story_writer.parse(dict(data, script=script))[0]['shots']
+                self.assertEqual(first['action'], '右侧角色自然地开口。')
+                self.assertEqual(first['line'], '然后呢？')
+                self.assertEqual((second['talker'], second['ref']), ('A', 1))
+        script = '@小橘 对 @阿澄 轻声说：“等等。”说完转过身，然后 @阿澄 回答：“好。”'
+        first, second = story_writer.parse(dict(data, script=script))[0]['shots']
+        self.assertEqual(first['action'], '右侧角色面向左侧角色，右侧角色轻声开口。说完转过身。')
+        self.assertEqual(second['line'], '好。')
+        script = '@阿澄 背对镜头，@小橘 拍了拍 @阿澄 的肩膀，轻声说：“走吧。”然后 @阿澄 回头，轻声说：‘好。’'
+        plan = story_writer.parse(dict(data, script=script))[0]
+        for i, (label, side) in enumerate([('右侧角色', 'right'), ('左侧角色', 'left')], 1):
+            shot = plan['shots'][i-1]
+            self.assertIn(label+'轻声开口。', shot['action'])
+            cfg = render.video(shot, i, 'start.png')['16']['inputs']
+            self.assertIn('Only the subject on the '+side, cfg['prompt'])
+            self.assertEqual(cfg['prompt'].count(shot['line']), 1)
+            self.assertNotIn('然后', cfg['prompt'])
+            self.assertEqual('last_frame' in cfg, i == 2)
+
+    def test_switch_speaker(self):
+        job = studio.project('切换说话人')
+        data = dict(names=['阿澄', '小橘'], paths=['A', 'B'], descs=['', ''], direct=False,
+                    title='雨巷', look='经典二维', scene='', motion=False,
+                    script='@小橘 拍了拍 @阿澄 的肩膀，轻声说：“走吧。”然后 @阿澄 说：“好。”')
+        plan = story_writer.parse(data)[0]
+        desk.save(job/'分镜.json', plan)
+        self.app.load_job(job)
+        self.hit('编辑分镜')
+        def selector():
+            return next(w for w in widgets(self.root) if isinstance(w, ttk.Combobox)
+                        and '阿澄说话' in w['values'])
+        self.assertEqual(selector().get(), '小橘说话')
+        selector().current(0)
+        self.hit('下一镜')
+        selector().current(1)
+        self.hit('保存全部修改')
+        saved = desk.read(job/'分镜.json')
+        first, second = saved['shots']
+        self.assertEqual([first['talker'], second['talker']], ['A', 'B'])
+        self.assertIn('右侧角色 拍了拍 左侧角色 的肩膀', first['action'])
+        for key in ('action', 'frame'):
+            self.assertIn('左侧角色轻声开口。', first[key])
+            self.assertIn('右侧角色自然地开口。', second[key])
+        self.assertNotIn('右侧角色轻声开口', render.video(first, 1, 'ref.png')['16']['inputs']['prompt'])
+        self.hit('编辑分镜')
+        self.assertEqual(selector().get(), '阿澄说话')
+        self.hit('下一镜')
+        self.assertEqual(selector().get(), '小橘说话')
+        self.hit('保存全部修改')
+        self.assertEqual(desk.read(job/'分镜.json'), saved)
+
+    def test_caption_window(self):
+        job = self.base
+        shot = dict(voice='对白', role_names=['甲', '乙'])
+        pcm = np.full((158, edit.RATE//24, 2), .01, dtype=np.float32)
+        pcm[:, ::2] *= -1
+        pcm[12:29] *= 20
+        pcm[50:66] *= 20
+        with patch.object(edit, 'samples', return_value=pcm.reshape(-1, 2)):
+            def times(s, frames=158, first=0):
+                return edit.sound(job, s, '01', False, frames, first)[1:]
+            self.assertEqual(times(shot), (9/24, 70/24))
+            self.assertEqual(times(shot, 60, 12), (0, 58/24))
+            self.assertEqual(times(shot, 24, 70), (None, None))
+            self.assertEqual(times(shot, 62, 96), (None, None))
+            with patch.object(render, 'fingerprint_file', return_value='manual'):
+                manual = dict(shot, caption_timing={'manual': [18, 55]})
+                self.assertEqual(times(manual), (18/24, 55/24))
+                self.assertEqual(times(manual, 24, 60), (None, None))
+            default = (.32, 158/24-.32)
+            self.assertEqual(times(dict(voice='对白')), default)
+            pcm[120:135] *= 20
+            self.assertEqual(times(shot), default)
+            pcm.fill(.01)
+            self.assertEqual(times(shot), default)
+
+    def test_dialogue_movie(self):
+        if not all(shutil.which(tool) for tool in (edit.FF, edit.PROBE)):
+            self.skipTest('对白合成需要 FFmpeg 与 ffprobe')
+        self.hit('写剧情')
+        window = next(w for w in widgets(self.root) if isinstance(w, tk.Toplevel))
+        box = next(w for w in widgets(window) if isinstance(w, tk.Text) and w['state']=='normal')
+        box.insert('1.0', '@图1 背对镜头，@图2 拍了拍 @图1 的肩膀，轻声说：“走吧。”然后 @图1 转身，轻声说：‘好。’')
+        for number, color in enumerate(('red', 'blue'), 1):
+            path = self.base/f'{number}.png'
+            Image.new('RGB', (960, 544), color).save(path)
+            with patch.object(story_writer.filedialog, 'askopenfilename', return_value=str(path)):
+                [w for w in widgets(window) if isinstance(w, ttk.Button) and w['text']=='选图'][number-1].invoke()
+        self.hit('创建分镜')
+        job = self.app.job
+        self.hit('编辑分镜')
+        self.hit('下一镜')
+        self.hit('保存全部修改')
+        with patch.object(desk.filedialog, 'askdirectory', return_value=str(job)):
+            self.hit('继续已有作品')
+        work = self.base/'engine'
+        (work/'input').mkdir(parents=True)
+        calls = []
+        lines = ['走吧。', '好。']
+        tones = [440, 880]
+        # 预演使用独立的占位音，测试机无需安装中文系统音色。
+        for num in ('01', '02'):
+            edit.run([edit.FF, '-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=220:duration=1',
+                      job/f'指定旁白/{num}.wav'], job)
+
+        def submit(instance, graph, output, record, note):
+            index = int(record.name[:2])-1
+            def image(slot):
+                return work/'input'/graph[slot[0]]['inputs']['image']
+            if '16' not in graph:
+                calls.append(('首帧', index))
+                cfg = graph['5']['inputs']
+                for key, letter in enumerate('AB', 1):
+                    self.assertEqual(image(cfg[f'images.image_{key}']).read_bytes(), (job/f'日常参考/{letter}.png').read_bytes())
+                if index:
+                    self.assertEqual(image(cfg['images.image_3']).read_bytes(), (job/'首帧/01.png').read_bytes())
+                return image(cfg[f'images.image_{index+1}'])
+            calls.append(('视频', index))
+            cfg = graph['16']['inputs']
+            self.assertEqual((cfg['length'], graph['8']['inputs']['steps']), (158, 4))
+            self.assertIn('Only the subject on the '+('left' if index else 'right'), cfg['prompt'])
+            self.assertEqual(cfg['prompt'].count(lines[index]), 1)
+            self.assertNotIn(lines[1-index], cfg['prompt'])
+            if index:
+                cut = render.cut_image(job/'视频', desk.read(job/'分镜.json')['shots'][0], 2)
+                self.assertEqual(image(cfg['first_frame']).read_bytes(), cut)
+                self.assertEqual(image(cfg['last_frame']).read_bytes(), (job/'首帧/02.png').read_bytes())
+            path = work/f'{index}.mp4'
+            edit.run([edit.FF, '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=640x352:r=24',
+                      '-f', 'lavfi', '-i', f'sine=frequency={tones[index]}:sample_rate=48000',
+                      '-t', str(158/24), '-preset', 'ultrafast', '-c:v', 'libx264', '-c:a', 'aac', path], work)
+            return path
+
+        with patch.object(render, 'engine') as engine, patch.object(render, 'submit', side_effect=submit):
+            engine.return_value.__enter__.return_value = ('', work, None)
+            self.hit('生成动态成片')
+            self.wait_for(lambda: not self.app.busy)
+        self.assertEqual(self.app.tracker.result, '完成', self.app.log.get('1.0', 'end'))
+        self.assertEqual(calls, [('首帧', 0), ('首帧', 1), ('视频', 0), ('视频', 1)])
+        timeline = desk.read(job/'成片时间线.json')
+        self.assertEqual([(r['start_frame'], r['frames']) for r in timeline], [(0, 158), (158, 158)])
+        subtitles = (job/'字幕.srt').read_text('utf-8')
+        audio = edit.samples(job/'成片.mp4', job)[:, 0]
+        for i, row in enumerate(timeline):
+            self.assertEqual(subtitles.count(lines[i]), 1)
+            start = row['start_frame']*2000 + edit.RATE
+            self.assertEqual(np.argmax(abs(np.fft.rfft(audio[start:start+edit.RATE]))), tones[i])
+        self.assertEqual([r['speaker'] for r in timeline], ['视频原声', '视频原声'])
+        self.assertEqual([r['talker'] for r in timeline], ['B', 'A'])
+        preview = desk.read(job/'预演时间线.json')
+        self.assertEqual([r['speaker'] for r in preview], ['指定旁白', '指定旁白'])
+        page = (job/'看片.html').read_text('utf-8')
+        self.assertLess(page.index('对白 · 图2'), page.index('对白 · 图1'))
 
     def test_workflow(self):
         app = self.app

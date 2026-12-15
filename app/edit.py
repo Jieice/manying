@@ -6,7 +6,7 @@ import numpy as np
 import subprocess as sp
 from pathlib import Path
 from engines import ROOT, HIDE, read,save, check_plan, checkpoint, clip_range
-from actors import prepare,QUIET,own_audio
+from actors import prepare,QUIET,own_audio,SYSTEM
 
 PS=Path(os.environ['WINDIR'])/'System32/WindowsPowerShell/v1.0/powershell.exe'
 BIN=Path.home()/'scoop/apps/ffmpeg/current/bin'
@@ -67,6 +67,21 @@ def samples(path,job,seconds=30):
     return np.frombuffer(data,dtype='<f4').reshape(-1,2)
 
 
+def dialogue_window(audio):
+    # 以整段原声估计范围，避免改变入点后把同一段环境声当成对白。
+    block=RATE//24
+    count=len(audio)//block
+    if count<12:return None
+    levels=audio[:count*block].reshape(count,block,2).std(axis=1).max(axis=1)
+    floor,peak=np.percentile(levels,[20,95])
+    # 实拍两镜声级差约 26 dB，含突出音效的历史样片约 19 dB。只处理反差明确的一组声音。
+    floor=max(floor,.004)
+    if peak<10*floor:return None
+    active=np.flatnonzero(levels>np.sqrt(floor*peak))
+    if len(active)<12 or np.any(np.diff(active)>24):return None
+    return max(0,int(active[0])-3),min(count,int(active[-1])+1+4)
+
+
 def sound(job,shot,num,preview,frames,first=0,take=None,*,audio_root=None):
     size=frames*(RATE//24)
     pcm=np.zeros((size,2),dtype=np.float32)
@@ -74,7 +89,9 @@ def sound(job,shot,num,preview,frames,first=0,take=None,*,audio_root=None):
     level=1.0 if native else min(1.0,float(shot.get('ambience',0.09)))
     if not preview and level>0:
         pos=first*(RATE//24)
-        bed=samples((audio_root or job)/'视频'/f'{num}.mp4',job)[pos:pos+size]
+        src=(audio_root or job)/'视频'/f'{num}.mp4'
+        audio=samples(src,job)
+        bed=audio[pos:pos+size]
         if not len(bed):
             raise ValueError(f'镜头 {num} 没有可用原声')
         pcm[:len(bed)]=bed*level
@@ -83,14 +100,16 @@ def sound(job,shot,num,preview,frames,first=0,take=None,*,audio_root=None):
         pcm[-len(fade):]*=fade[::-1]
     if native:
         # 时间点跟随原声文件，而不是成片画幅。二采保留原声，因此可以共用校时。
+        pair=None
         if shot.get('caption_timing'):
             from render import fingerprint_file
-            src=(audio_root or job)/'视频'/f'{num}.mp4'
             pair=shot['caption_timing'].get(fingerprint_file(src))
-            if pair:
-                start=max(pair[0]-first,0);end=min(pair[1]-first,frames)
-                if start>=end:return pcm,None,None
-                return pcm,start/24,end/24
+        if not pair and shot.get('role_names'):
+            pair=dialogue_window(audio)
+        if pair:
+            start=max(pair[0]-first,0);end=min(pair[1]-first,frames)
+            if start>=end:return pcm,None,None
+            return pcm,start/24,end/24
         pad=min(.32,size/RATE/5)
         return pcm,pad,size/RATE-pad
     if shot.get('voice')==QUIET:return pcm,0,0
@@ -167,7 +186,11 @@ def assemble(job,preview=False,note=print,*,output=None,keep_audio=False,output_
                 mid=len(literal)//2
                 literal=literal[:mid]+r'\N'+literal[mid:]
             ass+=f'Dialogue: 0,{timestamp(tin,True)},{timestamp(tout,True)},Default,,0,0,0,,{{\\fad(90,90)}}{literal}\n'
-        edits.append(dict(shot=num,source_frame=first,start_frame=total,frames=frames,caption_in=tin if line else None,caption_out=tout if line else None,speaker=shot.get('speaker'),voice=shot.get('voice','旁白')))
+        row=dict(shot=num,source_frame=first,start_frame=total,frames=frames,caption_in=tin if line else None,caption_out=tout if line else None,speaker=shot.get('speaker'),voice=shot.get('voice','旁白'))
+        if row['voice']=='对白':
+            row['talker']=shot.get('talker','')
+            row['speaker']=('指定旁白' if own_audio(job,num) else SYSTEM) if preview else '视频原声'
+        edits.append(row)
         total+=frames
     subs='预演字幕' if preview else '字幕'
     save(dest/(subs+'.srt'),''.join(captions))

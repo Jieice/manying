@@ -42,6 +42,10 @@ def gallery(job, status=''):
         kind = '接拍' if shot.get('chain') else '切镜' if shot.get('cut') else '开场' if idx == 1 else '独立'
         voice = shot.get('voice', '旁白')
         actor = '' if voice in ('对白', '无台词') else ' · ' + shot.get('speaker', '系统慧慧')
+        if voice == '对白' and shot.get('talker') in ('A', 'B'):
+            index = 'AB'.index(shot['talker'])
+            names = shot.get('role_names') or ('左侧角色', '右侧角色')
+            actor = ' · ' + names[index]
         caption = '“' + shot['line'] + '”' if shot.get('line') else shot['action']
         media = '<div class="blank">等待构图</div>'
         if (job/image).is_file():

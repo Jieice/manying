@@ -9,7 +9,7 @@ from actors import STILLS, assets, QUIET
 from engines import PRESETS, check_plan, clip_range, save, read
 from studio import project, JOBS
 from daily import photo
-from direction import bind_roles, role_labels, ANGLE, FACING, CAMERA, SPEECH, dialogue, direction, frame_direction, view_for, TURN, CUTS, split_cut, pair_direction
+from direction import bind_roles, role_labels, speech_action, ANGLE, FACING, CAMERA, SPEECH, dialogue, direction, frame_direction, view_for, TURN, CUTS, split_cut, pair_direction
 
 MODES=('按场景重画首帧','同框图直接开拍')
 SCENES={'古镇雨巷':'雨后古镇的青石小巷，黄昏时分，暖色灯笼从右后方照亮人物，地面有浅浅的积水反光。',
@@ -78,15 +78,9 @@ def parse(data):
                         after=re.sub(r'^\s*[,，。]?\s*'+re.escape(labels[who])+r'\s*'+SPEECH,'',after)
                 else:spoken=''
                 act=before.strip(' ，、,：:；;')
-                if spoken and act.endswith(labels['AB'.index(talker)]):
-                    subject=labels['AB'.index(talker)]
-                    if act==subject:act=subject+'自然地开口。'
-                    elif act[:-len(subject)].endswith(('。','！','？','，')):act=act[:-len(subject)].rstrip('，')
+                if spoken:act=speech_action(act,labels,who,obj)
                 if after.strip(' 。！？，；;'):
                     act=act.rstrip('，。')+'。'+after.strip(' ，。')+'。'
-                if spoken and obj:
-                    target=labels[1-who]
-                    if act.endswith(target) or act.endswith(('笑着','轻声','低声','小声','大声')):act+='开口。'
                 if not spoken and (not act or act in labels):raise ValueError('请补上动作或带引号的台词。')
                 if not spoken and re.search(SPEECH+r'\s*[:：]',act):raise ValueError('请给台词加上单引号或双引号。')
                 if len(shots)>=24:raise ValueError('一次最多 24 镜，请分段创建。')
