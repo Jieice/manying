@@ -171,8 +171,8 @@ def clip_range(shot):
 
 def check_plan(plan):
     from actors import TYPES,QUIET
-    if not isinstance(plan,dict) or not isinstance(plan.get('shots'),list) or not 1<=len(plan['shots'])<=24:
-        raise ValueError('分镜表应包含 1 到 24 镜。')
+    if not isinstance(plan,dict) or not isinstance(plan.get('shots'),list) or not plan['shots']:
+        raise ValueError('分镜表至少需要一镜。')
     if not all(isinstance(plan.get(k,''),str) for k in ('style','title')):
         raise ValueError('画风必须是文字。')
     if plan.get('look','经典二维') not in PRESETS:raise ValueError('未知制作预设。')
@@ -180,6 +180,13 @@ def check_plan(plan):
         if not isinstance(shot,dict) or not all(isinstance(shot.get(k),str) and shot[k].strip() for k in ('frame','action')):
             raise ValueError(f'第 {i} 镜缺少首帧、动作或字幕')
         if 'look' in plan:shot['look']=plan['look']
+        if 'actors' in shot:
+            ids=shot['actors']
+            if (not isinstance(ids,list) or len(ids)!=1+bool(shot.get('cast_b')) or
+                    any(type(x)!=int or x<0 for x in ids) or len(set(ids))!=len(ids)):
+                raise ValueError(f'第 {i} 镜人物图编号有误。')
+            if shot.get('chain') and i>1 and ids!=plan['shots'][i-2].get('actors'):
+                raise ValueError(f'第 {i} 镜更换了出镜人物，需要切镜。')
         if shot.get('voice')==QUIET:shot['line']=''
         if shot.get('voice','旁白') not in TYPES or not isinstance(shot.get('line'),str) or len(shot['line'])>32 or (shot.get('voice')!=QUIET and not shot['line'].strip()):
             raise ValueError(f'第 {i} 镜请填写 1 至 32 字台词，或选无台词。')
@@ -229,6 +236,7 @@ def storyboard(job,text,n,note=print,look='经典二维',speaker=None):
                     for shot in plan['shots']:
                         if not isinstance(shot,dict):continue
                         # 文字模型不能选择本地文件或凭空指定配音资产。
+                        shot.pop('actors',None)
                         for k in ('asset','speaker','in_frame','frames','look','voice_seed','voice_at','ambience','source_style','image_model','still_mode','motion_repair','cast_a','cast_b','talker','caption_timing'):shot.pop(k,None)
                         if look!='日常可爱' and shot.get('voice') not in ('无台词','对白'):
                             shot['speaker']=speaker or ('行舟·平静' if look=='小说国漫' else '系统慧慧')

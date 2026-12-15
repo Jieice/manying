@@ -1,11 +1,13 @@
 """把本地导演的建议编译成可编辑的写剧情文本。只允许文本和已绑定角色。"""
 import json,re,tempfile,threading,queue
+from contextlib import contextmanager,ExitStack
+from scenes import names as cast_names
 import psutil,time
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk
 from tkinter.scrolledtext import ScrolledText
-from engines import ROOT,engine,api,checkpoint,STOP,clip_range
+from engines import ROOT,engine,api,checkpoint,STOP,clip_range,fingerprint
 from studio import single_job
 from direction import spans
 
@@ -58,6 +60,10 @@ def compile_script(raw,data,quotes,count):
     for i,s in enumerate(shots,1):
         if not isinstance(s,dict):raise ValueError('每镜必须是对象。')
         camera,frame,act=[field(s,k) for k in ('camera','frame','action')]
+        if names[1]:
+            for name,wrong in zip(names,('右','左')):
+                if re.search('@'+re.escape(name)+r'\s*(?:居(?:画面)?'+wrong+'|(?:站|坐|位|停|处)?(?:在|于)?(?:画面|镜头)?'+wrong+'(?:侧|边|方))',frame):
+                    raise ValueError(f'第{i}镜站位矛盾，请确保图1在画面左侧，图2在右侧。')
         if '@' not in act:raise ValueError(f'第{i}镜 action 要写 @图1 或 @图2。')
         if not re.search('景|特写',camera):raise ValueError(f'第{i}镜 camera 要写景别。')
         num,who,cut=s.get('line',0),s.get('speaker',0),s.get('cut',False)
@@ -95,7 +101,8 @@ def request_shots(url,body):
     return result.result()
 
 
-def infer(data,info,quotes,count,note):
+@contextmanager
+def session(note):
     with single_job():
         if any(p.info['name'] and p.info['name'].lower()=='strata.exe' for p in psutil.process_iter(['name'])):
             raise RuntimeError('已有 Strata 引擎运行，等其他任务释放显存后再编排。')
@@ -103,16 +110,90 @@ def infer(data,info,quotes,count,note):
         with tempfile.TemporaryDirectory(dir=ROOT,prefix='.导演-') as folder:
             with engine(Path(folder),'拆镜',note) as (url,_,_):
                 model=api(url+'/v1/models')['data'][0]['id']
-                messages=[dict(role='system',content=SYSTEM),dict(role='user',content=json.dumps(info,ensure_ascii=False))]
-                for attempt in range(2):
-                    checkpoint();note('正在安排机位、表演与接拍' if not attempt else '正在核对并修正镜头表')
-                    body=dict(model=model,messages=messages,stream=False,temperature=.35,enable_thinking=False,max_tokens=min(16384,800+450*(count or 24)))
-                    response=request_shots(url,body)
-                    checkpoint();raw=response['choices'][0]['message']['content'] or ''
-                    try:return compile_script(raw,data,quotes,count)
-                    except ValueError as exc:
-                        if attempt:raise ValueError('导演稿校验失败，原稿已保留。'+str(exc)) from exc
-                        messages.extend([dict(role='assistant',content=raw),dict(role='user',content=f'{exc} 请输出修正后的完整 JSON。')])
+                yield url,model
+
+
+def infer(data,info,quotes,count,note):
+    with session(note) as endpoint:
+        return generate(endpoint,data,info,quotes,count,note)
+
+
+def generate(endpoint,data,info,quotes,count,note):
+    url,model=endpoint
+    messages=[dict(role='system',content=SYSTEM),dict(role='user',content=json.dumps(info,ensure_ascii=False))]
+    for attempt in range(2):
+        checkpoint();note('正在安排机位、表演与接拍' if not attempt else '正在核对并修正镜头表')
+        body=dict(model=model,messages=messages,stream=False,temperature=.35,enable_thinking=False,max_tokens=min(16384,800+450*(count or 24)))
+        response=request_shots(url,body)
+        checkpoint();raw=response['choices'][0]['message']['content'] or ''
+        try:return compile_script(raw,data,quotes,count)
+        except ValueError as exc:
+            if attempt:raise ValueError('导演稿校验失败，原稿已保留。'+str(exc)) from exc
+            messages.extend([dict(role='assistant',content=raw),dict(role='user',content=f'{exc} 请输出修正后的完整 JSON。')])
+
+
+def plan_batches(data,story,brief,count):
+    from scenes import batches,subset
+    parts=list(batches(data,story,count or 24))
+    if not parts:raise ValueError('请先填写故事。')
+    if len(parts)>1 and data['direct']:raise ValueError('多场请切换到按场景重画首帧。')
+    jobs=[]
+    for ids,text,cut in parts:
+        part=subset(data,ids) if data.get('extras') or cut or len(parts)>1 else data
+        info,quotes=prepare(part,text,brief,count)
+        jobs.append((ids,part,info,quotes,cut))
+    return jobs
+
+
+def infer_all(data,jobs,count,note,*,cached=(),saved=None):
+    from story_writer import parse
+    if len(jobs)==1 and not data.get('extras') and not jobs[0][-1]:
+        _,part,info,quotes,_=jobs[0]
+        return infer(part,info,quotes,count,note)
+    previous=None;lines=[];notes=[];scene=''
+    with ExitStack() as stack:
+        endpoint=None
+        completed=[]
+        for index,(ids,part,info,quotes,cut) in enumerate(jobs,1):
+            checkpoint()
+            prefix=f'第 {index}/{len(jobs)} 段，'
+            carry=ids==previous and not cut
+            if previous and not cut:
+                end=lines[-1].splitlines()[-1]
+                end=end[:next(spans(end),(len(end),))[0]]
+                info=dict(info,角色=[role.copy() for role in info['角色']],上镜结束=end,前场环境=scene,
+                          连贯要求='上镜记录仅供参考。只拍本段提供的角色，角色编号按本段重排。同一地点延续光线、衣着、朝向和手持物品的收放状态。')
+                for role in info['角色']:
+                    tag='@'+role['名字']
+                    if tag not in end:continue
+                    cues=[x.strip() for x in re.split('[；。】]',end) if tag in x]
+                    role['上镜状态']=cues
+                info['道具连续性']='先检查留场人物上镜最后持有的物品。除非明确交出或放下，必须在新组第一镜的 frame 中逐一写明这些物品、持握者和当前状态，不能写成空手。'
+            if carry:
+                info=dict(info,场景=scene,
+                          接拍要求='本段第一镜接上段末帧。frame 写动作结束时的状态，不重演前一镜，不重复原台词。')
+                part=dict(part,scene=scene)
+            key=fingerprint([SYSTEM,info,ids,cut,part['paths'],part['views']])
+            hit=cached[index-1] if index<=len(cached) else None
+            if hit and hit.get('key')==key:
+                script,reasons=hit['script'],hit['notes']
+                note(prefix+'沿用已保存的分镜')
+            else:
+                if endpoint is None:endpoint=stack.enter_context(session(note))
+                try:
+                    script,reasons,_=generate(endpoint,part,info,quotes,count,lambda msg:note(prefix+msg))
+                except ValueError as exc:raise ValueError(prefix+str(exc)) from exc
+            completed.append(dict(key=key,script=script,notes=reasons))
+            if saved and index<len(jobs):saved(completed.copy())
+            if not carry:
+                lines.append('【出镜：'+'、'.join(filter(None,part['names']))+'】')
+                scene=script.partition(chr(10))[0][3:] if script.startswith('场景：') else part['scene']
+            lines.append(script);notes.extend(reasons);previous=ids
+    script=chr(10).join(lines)
+    plan=parse(dict(data,script=script))[0]
+    if [s['line'] for s in plan['shots'] if s['line']]!=[q[1:-1].strip() for _,_,_,quotes,_ in jobs for q in quotes]:
+        raise ValueError('分场后的对白顺序与原文不符。')
+    return script,notes,plan
 
 
 def describe(plan,notes):
@@ -135,6 +216,7 @@ class Director:
     def __init__(self,writer):
         self.writer=writer;self.data=writer.data();self.busy=False;self.result=None
         saved=getattr(writer,'director_draft',None) or self.data.get('director',{})
+        self.completed=saved.get('completed',[])
         self.win=w=tk.Toplevel(writer.win);w.transient(writer.win);w.grab_set();w.title('导演编排    ·    漫影助手')
         w.geometry(f'{min(1000,w.winfo_screenwidth()-50)}x{min(660,w.winfo_screenheight()-90)}');w.minsize(740,480)
         w.configure(bg='#f3f1eb');w.protocol('WM_DELETE_WINDOW',self.close)
@@ -144,7 +226,7 @@ class Director:
         foot=tk.Frame(w,bg='#f3f1eb',padx=16,pady=12);foot.pack(side='bottom',fill='x')
         self.accept=tk.Button(foot,text='采用这版',command=self.apply,state='disabled',relief='flat',bg='#086e69',fg='white',padx=16,pady=7)
         self.accept.pack(side='right');self.back=ttk.Button(foot,text='返回',command=self.close);self.back.pack(side='right',padx=8)
-        self.status=tk.StringVar(w,'当前角色，'+'、'.join(filter(None,self.data['names']))+'。故事可以直接写人名，台词请加引号。')
+        self.status=tk.StringVar(w,'当前角色，'+'、'.join(filter(None,cast_names(self.data)))+'。故事可以直接写人名，台词请加引号。')
         tk.Label(foot,textvariable=self.status,wraplength=470,justify='left',bg='#f3f1eb',fg='#086e69').pack(side='left')
         box=tk.Frame(w,bg='#f3f1eb',padx=16);box.pack(fill='both',expand=True);box.rowconfigure(1,weight=1)
         for col,title in enumerate(('故事    ·    不需要拆行或写镜头','镜头表    ·    按拍摄顺序')):
@@ -161,20 +243,41 @@ class Director:
         self.brief=ScrolledText(box,width=24,height=4,wrap='char',undo=True,relief='flat',padx=10,pady=6)
         self.brief.grid(row=3,column=0,sticky='ew',padx=(0,10));self.brief.insert('1.0',saved.get('brief',''))
         controls=ttk.Frame(box);controls.grid(row=4,column=0,sticky='ew',pady=(8,0),padx=(0,10))
-        ttk.Label(controls,text='镜数').pack(side='left');self.count=ttk.Combobox(controls,width=6,state='readonly',values=['自动']+list(range(1,25)))
+        ttk.Label(controls,text='每段镜数').pack(side='left');self.count=ttk.Combobox(controls,width=6,state='readonly',values=['自动']+list(range(1,25)))
         self.count.current(saved.get('count',0));self.count.pack(side='left',padx=6)
         self.run=ttk.Button(controls,text='开始编排',command=self.start);self.run.pack(side='right')
+        self.inspect=ttk.Button(controls,text='预览分场',command=self.preview);self.inspect.pack(side='left')
         self.initial=self.inputs();self.story.focus_set()
         for box in (self.story,self.brief):
             box.edit_modified(False);box.bind('<<Modified>>',self.remember)
         self.count.bind('<<ComboboxSelected>>',self.remember)
+        if not saved.get('review') and self.data.get('extras'):self.preview()
+        if self.completed:self.status.set(f'已保存 {len(self.completed)} 段，点「开始编排」自动核对并续排。')
+
+    def preview(self):
+        try:jobs=plan_batches(self.data,*self.inputs())
+        except ValueError as exc:self.status.set(str(exc));return
+        rows=[];last=None
+        for i,(ids,part,info,quotes,cut) in enumerate(jobs,1):
+            how='开场' if not last else '接拍' if not cut and ids==last else '切镜'
+            rows.append(f'{i:02}    {how}    '+ '、'.join(filter(None,part['names']))+f'    {len(quotes)} 句对白')
+            rows.extend([info['故事'],'']);last=ids
+        self.show(chr(10).join(rows))
+        self.status.set(f'共 {len(jobs)} 段。可在原文中单独写一行【出镜：甲、乙】指定下一场的人物。')
+        if self.result:
+            self.accept.config(state='disabled')
+            self.inspect.config(text='返回镜头表',command=self.restore_review)
+
+    def restore_review(self):
+        self.show(self.result[1]['review']);self.accept.config(state='normal')
+        self.inspect.config(text='预览分场',command=self.preview)
 
     def remember(self,event):
         if event.widget is not self.count:
             if not event.widget.edit_modified():return
             event.widget.edit_modified(False)
         story,brief,count=self.inputs()
-        self.writer.director_draft=dict(story=story,brief=brief,count=count)
+        self.writer.director_draft=dict(story=story,brief=brief,count=count,completed=self.completed)
         self.writer.autosave.schedule()
 
     def show(self,text):
@@ -185,15 +288,18 @@ class Director:
     def start(self):
         if self.busy:return
         story,brief,count=self.inputs()
-        try:info,quotes=prepare(self.data,story,brief,count)
+        try:jobs=plan_batches(self.data,story,brief,count)
         except ValueError as exc:self.status.set(str(exc));return
+        self.inspect.config(state='disabled',text='预览分场',command=self.preview)
+        self.result=None
         STOP.clear()
         self.busy=self.writer.directing=True;self.started=time.monotonic();self.stage='正在准备本地导演';self.events=queue.Queue()
         self.run.config(state='disabled');self.accept.config(state='disabled');self.count.config(state='disabled')
         self.story.config(state='disabled');self.brief.config(state='disabled');self.back.config(text='停止')
         def worker():
             try:
-                script,notes,plan=infer(self.data,info,quotes,count,lambda msg:self.events.put(('progress',msg)))
+                script,notes,plan=infer_all(self.data,jobs,count,lambda msg:self.events.put(('progress',msg)),
+                                            cached=self.completed,saved=lambda rows:self.events.put(('saved',rows)))
                 self.events.put(('ok',(script,dict(story=story,brief=brief,count=count,review=describe(plan,notes)))))
             except Exception as exc:self.events.put(('error',str(exc)))
         threading.Thread(target=worker,daemon=False).start();self.poll()
@@ -202,7 +308,14 @@ class Director:
         while not self.events.empty():
             kind,value=self.events.get_nowait()
             if kind=='progress':self.stage=value;continue
+            if kind=='saved':
+                self.completed=value
+                story,brief,count=self.inputs()
+                self.writer.director_draft=dict(story=story,brief=brief,count=count,completed=value)
+                self.writer.autosave.flush()
+                continue
             self.busy=self.writer.directing=False
+            self.inspect.config(state='normal')
             self.run.config(state='normal');self.count.config(state='readonly');self.back.config(text='返回',state='normal')
             self.story.config(state='normal');self.brief.config(state='normal')
             if kind=='error':self.status.set(value);return
@@ -223,6 +336,6 @@ class Director:
             STOP.set();self.back.config(state='disabled');self.stage='等待本地引擎安全停止';return
         if self.inputs()!=self.initial:
             story,brief,count=self.inputs()
-            self.writer.director_draft=dict(story=story,brief=brief,count=count)
+            self.writer.director_draft=dict(story=story,brief=brief,count=count,completed=self.completed)
             self.writer.autosave.schedule()
         self.win.destroy();self.writer.win.grab_set();self.writer.text.focus_set()

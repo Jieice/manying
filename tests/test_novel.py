@@ -173,3 +173,118 @@ class NovelJourney(unittest.TestCase):
         p.query.set('第1章');self.hit('打开已有分镜',p.win)
         self.assertEqual(job,self.app.job)
         self.assertEqual(old,(job/'分镜.json').read_bytes())
+
+    def test_long_chapter(self):
+        import contextlib
+        import render
+        import edit
+        import story_writer
+        root=book(self.base)
+        story=''.join(f'阿澄对小雨说：“第{i}句。”' for i in range(1,26))+'阿舟对小雨说：“我来了。”'
+        record(root,1,story)
+        self.enterContext(patch.object(novel_picker,'DEFAULT',root))
+        self.enterContext(patch.object(materials,'STORE',self.base/'素材库'))
+        self.enterContext(patch.object(materials,'STILLS',self.base/'空'))
+        self.hit('把小说做成视频')
+        p=self.app.novel_books();self.root.update()
+        self.hit('＋ 添加人物',p.win)
+        for i,(name,color) in enumerate(zip(('阿澄','小雨','阿舟'),('red','blue','green'))):
+            face=Image.new('RGB',(240,360),color)
+            card=materials.save_card(dict(name=name,detail='',tags='',kind='人物'),views={'正面':face,'背面':face})
+            p.names[i].set(name);p.show(i,card)
+        self.hit('交给导演编排',p.win)
+        seen=[]
+        def reply(url,body):
+            info=json.loads(body['messages'][1]['content']);seen.append(info)
+            who=1
+            shots=[dict(camera='中景平视',frame=f'@图{who} 面向镜头',action=f'@图{who} 抬手',why='示意',line=i+1,speaker=who) for i in range(len(info['台词']))]
+            return dict(choices=[dict(message=dict(content=json.dumps(dict(scene='月台',shots=shots))))])
+        self.enterContext(patch.object(director,'session',return_value=contextlib.nullcontext(('local','test'))))
+        self.enterContext(patch.object(director,'request_shots',side_effect=reply))
+        self.hit('预览分场');self.hit('开始编排')
+        self.wait_for(lambda:any(str(w['state'])=='normal' for w in test_desk.widgets(self.root) if isinstance(w,desk.tk.Button) and w['text']=='采用这版'))
+        self.hit('采用这版');self.hit('创建分镜')
+        job=self.app.job;plan=desk.read(job/'分镜.json');shots=plan['shots']
+        self.assertEqual(len(shots),26)
+        self.assertEqual(shots[24]['ref'],24);self.assertTrue(shots[24]['chain'])
+        self.assertIn('上镜结束',seen[1]);self.assertTrue(shots[25]['cut'])
+        self.assertEqual(shots[-1]['role_names'],['阿舟','小雨'])
+        self.assertEqual(shots[-1]['talker'],'A')
+        self.assertIn('上镜结束',seen[2]);self.assertNotIn('第25句',seen[2]['上镜结束'])
+        self.assertEqual(shots[-1]['line'],'我来了。')
+        w=story_writer.Writer(self.app);self.root.update()
+        self.assertEqual(story_writer.parse(w.data())[0],plan);w.close()
+        work=self.base/'fake';(work/'input').mkdir(parents=True)
+        def submit(instance,g,output,record,note):
+            primary=work/'input'/g['4']['inputs']['image']
+            other=work/'input'/g['10']['inputs']['image']
+            if record.name.startswith('26'):
+                self.assertEqual(primary.read_bytes(),(job/'日常参考/C2正面.png').read_bytes())
+                self.assertEqual(other.read_bytes(),(job/'日常参考/B正面.png').read_bytes())
+            return primary
+        with patch.object(render,'engine',return_value=contextlib.nullcontext(('local',work,None))),patch.object(render,'submit',side_effect=submit):
+            render.render(job,'首帧',lambda _:None)
+        for shot in shots:shot['frames']=12
+        desk.save(job/'分镜.json',plan)
+        (job/'视频').mkdir()
+        clip=test_desk.make_clip(self.base/'短片.mp4',640,352,12)
+        for n in range(1,27):(job/'视频'/f'{n:02}.mp4').write_bytes(clip.read_bytes())
+        edit.assemble(job,note=lambda _:None)
+        timeline=desk.read(job/'成片时间线.json')
+        self.assertEqual(timeline[-1]['start_frame'],300)
+        self.assertIn('我来了。',(job/'字幕.srt').read_text('utf8'))
+        self.assertTrue((job/'成片.mp4').is_file())
+
+    def test_daily_cast(self):
+        import story_writer
+        self.enterContext(patch.object(materials,'STORE',self.base/'素材库'))
+        self.enterContext(patch.object(materials,'STILLS',self.base/'空'))
+        face=Image.new('RGB',(320,360),'blue')
+        materials.save_card(dict(name='阿舟',detail='',tags='',kind='人物'),views={'正面':face})
+        w=story_writer.Writer(self.app)
+        for i,name in enumerate(['阿澄','小雨']):
+            path=self.base/(name+'.png');face.save(path);w.choose(i,path)
+        self.hit('＋ 添加人物',w.win);self.hit('添加人物',w.win);self.hit('使用人物',w.win);self.hit('完成',w.win)
+        w.text.insert('1.0','@阿澄 向 @小雨 挥手。\n@小雨 点头。\n@阿舟 走向 @小雨 。\n@小雨 说：“走吧。”')
+        w.refresh();self.hit('创建分镜',w.win)
+        shots=desk.read(self.app.job/'分镜.json')['shots']
+        self.assertEqual([s['actors'] for s in shots],[[0,1],[0,1],[2,1],[2,1]])
+        self.assertTrue(shots[1]['chain']);self.assertTrue(shots[2]['cut']);self.assertEqual(shots[3]['ref'],3)
+        self.assertEqual(shots[3]['talker'],'B')
+
+    def test_long_line_and_manual_cut(self):
+        from scenes import batches
+        from direction import spans
+        data=dict(names=['小南','小北'],extras=[dict(name='阿舟')])
+        words='她站在车站门口，手里紧紧攥着那张车票，列车马上就要开了，几分钟后你就能见到她。'
+        story='【出镜：小南、小北】\n小南说：“'+words+'”\n【出镜：阿舟】\n阿舟点头。'
+        parts=list(batches(data,story,1))
+        self.assertEqual([x[0] for x in parts],[[0,1],[0,1],[2]])
+        self.assertEqual([x[2] for x in parts],[True,False,True])
+        self.assertEqual(''.join(s[a+1:b-1] for _,s,_ in parts for a,b in spans(s)),words)
+
+    def test_resume_after_director_failure(self):
+        import contextlib
+        import story_writer
+        w=story_writer.Writer(self.app)
+        face=self.base/'阿澄.png';Image.new('RGB',(240,320),'blue').save(face);w.choose(0,face)
+        w.director=dict(story='阿澄说：“你好。”阿澄说：“再见。”',brief='',count=1)
+        attempts=[]
+        def reply(url,body):
+            attempts.append(json.loads(body['messages'][1]['content'])['故事'])
+            if len(attempts)==2:raise RuntimeError('模拟中断')
+            raw=dict(scene='站台',shots=[dict(camera='中景',action='@图1 挥手',frame='@图1 面向镜头',speaker=1,line=1,why='道别')])
+            return dict(choices=[dict(message=dict(content=json.dumps(raw)))])
+        self.enterContext(patch.object(director,'session',side_effect=lambda _:contextlib.nullcontext(('local','test'))))
+        self.enterContext(patch.object(director,'request_shots',side_effect=reply))
+        d=director.Director(w);self.hit('开始编排',d.win);self.wait_for(lambda:not d.busy)
+        self.assertIn('模拟中断',d.status.get());self.hit('返回',d.win);w.close()
+        draft=drafts.Draft.open(drafts.entries(desk.JOBS)[0][1])
+        self.assertEqual(len(draft.data['director_draft']['completed']),1)
+        w=story_writer.Writer(self.app,draft=draft);d=director.Director(w)
+        self.hit('开始编排',d.win);self.wait_for(lambda:not d.busy)
+        self.assertEqual(len(attempts),3);self.assertEqual(attempts[1],attempts[2])
+        self.hit('采用这版',d.win);self.hit('创建分镜',w.win)
+        shots=desk.read(self.app.job/'分镜.json')['shots']
+        self.assertEqual([s['line'] for s in shots],['你好。','再见。'])
+        self.assertTrue(shots[1]['chain'])

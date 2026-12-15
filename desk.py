@@ -23,7 +23,7 @@ from actors import voice_files,LIB,STILLS,SPEECH,assets,TYPES,SYSTEM,QUIET
 from engines import PRESETS,clip_range
 from studio import JOBS, project, source_text, work
 from daily import Daily, NAMES
-from render import fingerprint_file
+from render import fingerprint_file,actor_files
 from resample import MODES, NATIVE_HD, FULL_HD, SIZES, produce
 from config import PROJECTS
 
@@ -586,9 +586,10 @@ class Desk:
             refs=[]
             if (self.job/'指定首帧'/f'{i+1:02}.png').is_file():refs.append('指定图片')
             elif s.get('still_mode')=='compose':
-                for letter,label,key in [('A','甲','profile'),('B','乙','profile_B')]:
+                for actor,(letter,label,key) in zip(actor_files(s),[('A','甲','profile'),('B','乙','profile_B')]):
                     angle=s.get('view_'+letter)
-                    if not angle and not (self.job/'日常参考'/f'{letter}.png').is_file():continue
+                    if not angle and not (self.job/'日常参考'/f'{actor}.png').is_file():continue
+                    if s.get('role_names'):label=s['role_names']['AB'.index(letter)]
                     refs.append(label+' '+(angle or '原图')+('，补侧面' if s.get(key) else ''))
                 refs.extend(plan.get('material_images',[]))
             references.config(text=source+('\n参考    '+'    '.join(refs) if refs else ''))

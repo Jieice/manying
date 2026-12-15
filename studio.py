@@ -32,8 +32,8 @@ def source_text(path):
     return text.strip()
 
 
-def project(text):
-    if not 1<=len(text.strip())<=18000:
+def project(text,*,compiled=False):
+    if not text.strip() or (not compiled and len(text.strip())>18000):
         raise ValueError('请放入 1 到 18000 字，长篇请分章节制作。')
     job=JOBS/time.strftime('%Y%m%d-%H%M%S')
     job.mkdir(parents=True,exist_ok=False)

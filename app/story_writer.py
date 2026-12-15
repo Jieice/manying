@@ -22,6 +22,9 @@ SAMPLE='@小橘看向@麻雀，笑着开口。@麻雀歪头，头上的叶子跟
 
 
 def parse(data):
+    if data.get('extras') or re.search(r'(?m)^【出镜：[^】]+】$',data['script']):
+        from scenes import parse_scenes
+        return parse_scenes(data)
     names=data['names']; paths=data['paths']; direct=data['direct']
     if not names[0] or any(n and not NAME.fullmatch(n) for n in names):
         raise ValueError('请填写角色名，用汉字、字母或数字，最多 24 字。')
@@ -40,7 +43,6 @@ def parse(data):
     additions=data.get('materials',{})
     scene=data['scene'].strip()
     shots=[];entries=[];body=[]
-    if len(data['script'])>18000:raise ValueError('请把剧情分成每段不超过 18000 字的短片。')
     for no,line in enumerate(data['script'].splitlines(),1):
         line=line.strip()
         if not line:continue
@@ -84,7 +86,6 @@ def parse(data):
                     act=act.rstrip('，。')+'。'+after.strip(' ，。')+'。'
                 if not spoken and (not act or act in labels):raise ValueError('请补上动作或带引号的台词。')
                 if not spoken and re.search(SPEECH+r'\s*[:：]',act):raise ValueError('请给台词加上单引号或双引号。')
-                if len(shots)>=24:raise ValueError('一次最多 24 镜，请分段创建。')
                 mode='direct' if direct and not shots else 'compose'
                 turn=bool(TURN.search(act))
                 if cast[1]:
@@ -187,7 +188,14 @@ def create(data):
     for letter,items in zip('AB',data.get('views',[])):
         for v in ANGLE:
             if v in items:angles[letter+v]=photo(items[v],'compose')
-    job=project(data['script']);refs=job/'日常参考';refs.mkdir()
+    job=project(data['script'],compiled=True);refs=job/'日常参考';refs.mkdir()
+    extras=[]
+    for i,actor in enumerate(data.get('extras',[]),2):
+        photo(actor['path'],'compose').save(refs/f'C{i}.png')
+        for v in actor['views']:
+            if v not in ANGLE:raise ValueError('无效的人物视图。')
+            photo(actor['views'][v],'compose').save(refs/f'C{i}{v}.png')
+        extras.append(dict(actor,path=True,views=list(actor['views'])))
     for name,pic in angles.items():pic.save(refs/(name+'.png'))
     for key,im in pictures.items():im.save(refs/(key+'.png'))
     for letter,image in zip('AB',imgs):
@@ -198,7 +206,7 @@ def create(data):
     for letter,angles in zip('AB',data.get('views',[])):
         views.append([v for v in ('正面','侧面','背面') if v in angles])
     snapshot={k:dict(v,path=bool(v.get('path'))) for k,v in additions.items()}
-    save(job/'剧情草稿.json',dict(data,paths=[bool(x) for x in imgs],materials=snapshot,views=views))
+    save(job/'剧情草稿.json',dict(data,paths=[bool(x) for x in imgs],materials=snapshot,views=views,extras=extras))
     save(job/'分镜.json',plan)
     return job
 
@@ -226,6 +234,7 @@ class Writer:
         foot=tk.Frame(w,bg=paper,padx=16,pady=10);foot.pack(side='bottom',fill='x')
         self.director={}
         self.novel=None
+        self.extras=[]
         self.direct_btn=tk.Button(foot,text='导演编排',command=self.direct,bg='#d9ebe7',fg='#08615d',relief='flat',padx=15,pady=7)
         self.direct_btn.pack(side='right',padx=8)
         self.go=tk.Button(foot,text='创建分镜',command=self.commit,bg='#086e69',fg='white',relief='flat',padx=17,pady=7);self.go.pack(side='right')
@@ -241,7 +250,9 @@ class Writer:
         tk.Checkbutton(side,text='显示完整构图和动作',variable=self.detail,command=self.refresh,bg='#e2ebe8',fg='#315654').pack(anchor='w')
         left=tk.Frame(w,bg=paper,padx=16,pady=10);left.pack(fill='both',expand=True);left.columnconfigure(0,weight=1);left.rowconfigure(7,weight=1)
         def label(row,t):tk.Label(left,text=t,bg=paper,fg='#142f38',anchor='w',font=('Microsoft YaHei UI',-16,'bold')).grid(row=row,column=0,sticky='ew',pady=(7,4))
-        label(0,'1    选人物图，填名字和外貌。第二个人可以不填。')
+        label(0,'1    选人物图，填名字和外貌。')
+        self.cast_button=ttk.Button(left,text='＋ 添加人物',command=self.more_people)
+        self.cast_button.grid(row=0,column=0,sticky='e')
         for i in range(2):
             f=tk.Frame(left,bg='white',padx=6,pady=5);f.grid(row=i+1,column=0,sticky='ew',pady=3);f.columnconfigure(2,weight=1)
             thumb=tk.Label(f,text='＋ 人物图' if not i else '＋ 第二人',bg='#edf1f0',fg='#41685e',width=9,cursor='hand2');thumb.grid(row=0,column=0,rowspan=2,sticky='ns',padx=(0,7));self.thumbs.append(thumb)
@@ -350,8 +361,10 @@ class Writer:
                     names=[v.get().strip() for v in self.names],descs=[v.get().strip() for v in self.descs],scene=self.scene.get().strip(),
                     script=self.text.get('1.0','end-1c').strip(),views=[v.copy() for v in self.views],clean_ref=self.clean.get(),pace=self.pace.get(),motion=self.motion.get(),materials=self.materials.copy())
 
+        if self.extras:data['extras']=self.extras.copy()
         if self.novel:
-            roles=[dict(role) for role in self.novel['roles'] if data['names'][role['slot']]==role['name']]
+            names=data['names']+[a['name'] for a in self.extras]
+            roles=[dict(role) for role in self.novel['roles'] if role['slot']<len(names) and names[role['slot']]==role['name']]
             data['novel']=dict(self.novel,roles=roles)
         return data
 
@@ -381,11 +394,56 @@ class Writer:
             item=data.get('materials',{}).get(kind)
             if item:self.bind_material(kind,dict(item,path=image_path(item.get('path'),kind)))
         self.novel=data.get('novel')
+        for i,a in enumerate(data.get('extras',[]),2):
+            views={v:image_path(a['views'][v] if local else True,f'C{i}{v}') for v in ANGLE if v in a['views']}
+            self.extras.append(dict(a,path=image_path(a['path'],f'C{i}'),views={v:p for v,p in views.items() if p}))
         self.scene.set(data['scene']);self.text.insert('1.0',data['script']);self.motion.set(data['motion'])
         self.clean.set(data.get('clean_ref',True))
         self.pace.set(data.get('pace',False))
         if not local:self.go.config(text='另存为新作品')
         if missing:messagebox.showinfo('部分图片已移动','文字已恢复，请重新选取缺少的图片。\n'+'、'.join(missing),parent=self.win)
+
+    def more_people(self):
+        from materials import MaterialLibrary,image_path,view_paths
+        if not all(self.paths) or not all(n.get().strip() for n in self.names):
+            messagebox.showinfo('添加人物','请先给前两位人物填好名字和图片，再添加其他人。',parent=self.win);return
+        w=tk.Toplevel(self.win);w.transient(self.win);w.grab_set();w.title('其他出镜人物')
+        def close():w.destroy();self.win.grab_set()
+        w.protocol('WM_DELETE_WINDOW',close)
+        ttk.Label(w,text='从人物库添加角色。写剧情时输入 @ 选择人物，每镜最多两位。').pack(padx=18,pady=12)
+        box=tk.Listbox(w,height=6,exportselection=False);box.pack(fill='x',padx=18)
+        def refresh():
+            box.delete(0,'end')
+            for a in self.extras:box.insert('end',a['name']+'    '+(a['desc'] or Path(a['path']).name))
+            self.refresh()
+        def use(card,i):
+            views=view_paths(card);path=views.get('正面') or image_path(card)
+            if not path:raise ValueError('请先补齐人物图。')
+            name=self.extras[i]['name'] if i is not None else card['name'].split('·')[0]
+            if i is None and name in [n.get().strip() for n in self.names]+[a['name'] for a in self.extras]:
+                raise ValueError('已有同名角色，请换一个名字。')
+            actor=dict(name=name,path=str(path),desc=' '.join(card['detail'].splitlines()),views={k:str(v) for k,v in views.items()})
+            if i is None:self.extras.append(actor)
+            else:
+                self.extras[i]=actor
+                if self.novel:
+                    for role in self.novel['roles']:
+                        if role['slot']==i+2:role['card']=card['id']
+            refresh()
+        def pick(replace=False):
+            if replace and not box.curselection():return
+            i=box.curselection()[0] if replace else None
+            MaterialLibrary(w,'人物',lambda card:use(card,i))
+        def remove():
+            if not box.curselection():return
+            i=box.curselection()[0];self.extras.pop(i)
+            if self.novel:
+                self.novel['roles']=[dict(r,slot=r['slot']-int(r['slot']>i+2)) for r in self.novel['roles'] if r['slot']!=i+2]
+            refresh()
+        refresh()
+        bar=ttk.Frame(w);bar.pack(fill='x',padx=18,pady=12)
+        for title,run in [('添加人物',pick),('更换造型',lambda:pick(True)),('移除',remove),('完成',close)]:
+            ttk.Button(bar,text=title,command=run).pack(side='left',padx=4)
 
     def library_pick(self,kind,index=0):
         from materials import MaterialLibrary
@@ -455,7 +513,7 @@ class Writer:
         self.text.insert('insert linestart','【'+cue+'】');self.text.focus_set();self.refresh()
 
     def insert(self,i):
-        name=self.names[i].get().strip()
+        name=self.names[i].get().strip() if i<2 else self.extras[i-2]['name']
         if not name:self.tip.set('给这位角色填一个名字再插入。');return
         if self.text.get('insert-1c','insert') in ('@','＠'):self.text.delete('insert-1c','insert')
         self.choices.place_forget();self.text.insert('insert','@'+name+' ');self.text.focus_set();self.text.see('insert')
@@ -485,8 +543,7 @@ class Writer:
         self.choices.place_forget()
         if self.text.get('insert-1c','insert') not in ('@','＠'):return
         for widget in self.choices.winfo_children():widget.destroy()
-        for i,field in enumerate(self.names):
-            n=field.get().strip()
+        for i,n in enumerate([field.get().strip() for field in self.names]+[a['name'] for a in self.extras]):
             if n:tk.Button(self.choices,text='@'+n[:12],command=lambda k=i:self.insert(k),bg='white',fg='#086e69',relief='flat',padx=8).pack(side='left',padx=1)
         if not self.choices.winfo_children():return
         x,y,_,h=self.text.bbox('insert') or (0,0,0,20)
@@ -510,6 +567,7 @@ class Writer:
         if hasattr(self,'autosave'):self.autosave.schedule()
         p=self.preview;p.config(state='normal');p.delete('1.0','end');self.text.tag_remove('mention','1.0','end')
         data=self.data();self.go.config(state='disabled')
+        self.cast_button.config(text=f'其他人物（{len(self.extras)}）' if self.extras else '＋ 添加人物')
         for i,name in enumerate(data['names']):
             chip=self.roles[i]
             if not name:chip.pack_forget();continue
@@ -520,7 +578,7 @@ class Writer:
         self.options.entryconfigure(0,state='disabled' if data['direct'] else 'normal')
         self.place_menu.config(state='disabled' if data['direct'] else 'normal')
         try:
-            for name in data['names']+['图1','图2','图片1','图片2']:
+            for name in data['names']+[a['name'] for a in self.extras]+['图1','图2','图片1','图片2']:
                 if not name:continue
                 for m in re.finditer(r'[@＠]'+re.escape(name),self.text.get('1.0','end-1c')):
                     self.text.tag_add('mention',f'1.0+{m.start()}c',f'1.0+{m.end()}c')
@@ -570,6 +628,7 @@ class Writer:
             return
         if (any(self.paths) or self.materials or self.text.get('1.0','end-1c').strip()) and not messagebox.askyesno('试写示例','用示例替换当前输入？已保存的作品不变。',parent=self.win):return
         self.novel=None
+        self.extras=[]
         for kind in list(self.materials):self.remove_material(kind)
         self.director={};self.director_draft=None;self.mode.current(1);self.look.set('日常可爱');self.title.set('你的新帽子');self.scene.set('');self.choose(1,None);self.choose(0,JOBS/'你的新帽子/日常参考/A.png')
         for e,t in zip(self.names+self.descs,['小橘','麻雀','橘色蘑菇头的小橘','头顶黄叶的灰麻雀']):e.set(t)

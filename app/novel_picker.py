@@ -73,22 +73,38 @@ class NovelPicker:
         self.body.bind('<ButtonRelease-1>',self.length)
         self.body.bind('<KeyRelease>',self.length)
         self.size=label(right,'',14,TEAL);self.size.pack(anchor='w',pady=4)
-        label(right,'3    谁会出镜？选名字或手填，再选人物图。第二人可留空。',16,INK,True).pack(anchor='w')
-        self.names=[];self.faces=[];self.details=[];self.cards=[None,None]
-        for i in range(2):
-            row=tk.Frame(right,bg='white',padx=8,pady=5);row.pack(fill='x',pady=(6,0))
-            row.columnconfigure(1,weight=1)
-            face=tk.Label(row,bg='#e2ebe8');face.grid(row=0,column=0,rowspan=2,padx=(0,10));self.faces.append(face)
-            name=tk.StringVar(w);self.names.append(name)
-            field=ttk.Combobox(row,textvariable=name,width=16,exportselection=False)
-            field.grid(row=0,column=1,sticky='ew')
-            name.trace_add('write',lambda *_,k=i:self.change(k))
-            self.details.append((field,label(row,'',14,MUTED,width=1)))
-            self.details[i][1].grid(row=1,column=1,columnspan=3,sticky='ew')
-            button(row,'选人物图',lambda k=i:self.pick(k)).grid(row=0,column=2)
-            button(row,'清空',lambda k=i:self.names[k].set('')).grid(row=0,column=3)
+        cast=tk.Frame(right,bg=PAPER);cast.pack(fill='x')
+        label(cast,'3    先选名字，再选人物图',16,INK,True).pack(side='left')
+        button(cast,'＋ 添加人物',self.add_actor).pack(side='right')
+        button(cast,'下一页',lambda:self.page(2)).pack(side='right')
+        self.counter=label(cast,'',14,TEAL);self.counter.pack(side='right')
+        button(cast,'上一页',lambda:self.page(-2)).pack(side='right')
+        self.names=[];self.faces=[];self.details=[];self.cards=[];self.rows=[];self.first=0
+        self.cast_box=tk.Frame(right,bg=PAPER);self.cast_box.pack(fill='x')
+        self.add_actor();self.add_actor()
         self.roots=[];self.index={}
         self.discover(getattr(desk,'novel_folder',DEFAULT))
+
+    def page(self,step):
+        self.first=max(0,min(self.first+step,2*((len(self.rows)-1)//2)))
+        for row in self.rows:row.pack_forget()
+        for row in self.rows[self.first:self.first+2]:row.pack(fill='x',pady=(6,0))
+        self.counter.config(text=f'{self.first//2+1}/{(len(self.rows)+1)//2}')
+
+    def add_actor(self):
+        i=len(self.rows);self.cards.append(None);w=self.win
+        row=tk.Frame(self.cast_box,bg='white',padx=8,pady=5);self.rows.append(row)
+        row.columnconfigure(1,weight=1)
+        face=tk.Label(row,bg='#e2ebe8');face.grid(row=0,column=0,rowspan=2,padx=(0,10));self.faces.append(face)
+        name=tk.StringVar(w);self.names.append(name)
+        field=ttk.Combobox(row,textvariable=name,width=16,exportselection=False)
+        field.grid(row=0,column=1,sticky='ew')
+        name.trace_add('write',lambda *_,k=i:self.change(k))
+        self.details.append((field,label(row,'',14,MUTED,width=1)))
+        self.details[i][1].grid(row=1,column=1,columnspan=3,sticky='ew')
+        button(row,'选人物图',lambda k=i:self.pick(k)).grid(row=0,column=2)
+        button(row,'清空',lambda k=i:self.names[k].set('')).grid(row=0,column=3)
+        name.set('');self.first=i//2*2;self.page(0);self.length()
 
     def browse(self):
         path=filedialog.askdirectory(parent=self.win,title='选择这本书的目录，或存放多本书的文件夹')
@@ -144,6 +160,7 @@ class NovelPicker:
         self.status.config(text='');self.size.config(text='')
         for name,(field,_) in zip(self.names,self.details):
             name.set('');field.config(values=[])
+        self.first=0;self.page(0)
         n=self.number()
         if not n:return
         try:
@@ -186,7 +203,7 @@ class NovelPicker:
         self.cards[i]=card
         name=self.names[i].get().strip()
         profile=self.chapter.people.get(name,{}) if self.chapter else {}
-        info=[card['name'] if card else ('待选图' if name else ('第一人' if not i else '第二人，选填'))]
+        info=[card['name'] if card else ('待选图' if name else f'第 {i+1} 人')]
         if profile.get('别名'):info.append('又称'+'、'.join(profile['别名']))
         for k in ('章前','本章登记'):
             values=profile.get(k,{})
@@ -214,7 +231,7 @@ class NovelPicker:
 
     def snapshot(self):
         text=self.segment()
-        if not 1<=len(text)<=18000:raise ValueError('请拖选一段 1 到 18000 字的原文。')
+        if not text:raise ValueError('请选择有正文的段落。')
         src=self.chapter.source
         n=src['number']
         if source.load_chapter(self.paths[n],n).source!=src:
@@ -224,19 +241,24 @@ class NovelPicker:
                   descs=['',''],views=[{},{}],materials={},scene='',script='',clean_ref=True,
                   direct=False,pace=False,motion=False,director=dict(story=text,brief='',count=0),
                   novel=dict(src,roles=roles))
-        for i,card in enumerate(self.cards):
-            name=self.names[i].get().strip()
-            if not i and not name:raise ValueError('先选第一位出镜人物，或输入人物名。')
+        for field,card in zip(self.names,self.cards):
+            name=field.get().strip()
+            i=len(roles)
             if not name:continue
             if not card:raise ValueError(f'请给「{name}」选一张人物图。')
             if any(source.base(k)==name and k!=name for k in self.chapter.people):
                 raise ValueError(f'「{name}」有带标记的档案，请选完整姓名。')
             tag=role_name(name,i)
-            data['names'][i]=tag
-            data['paths'][i],data['views'][i]=character(card)
-            data['descs'][i]=' '.join(card['detail'].splitlines())
+            path,views=character(card)
+            desc=' '.join(card['detail'].splitlines())
+            if i<2:
+                data['names'][i]=tag
+                data['paths'][i],data['views'][i]=path,views
+                data['descs'][i]=desc
+            else:data.setdefault('extras',[]).append(dict(name=tag,path=path,views=views,desc=desc))
             person=self.chapter.people.get(name,dict(档案=name))
             roles.append(dict(person,name=tag,card=card['id'],slot=i))
+        if not roles:raise ValueError('先选第一位出镜人物，或输入人物名。')
         parse(dict(data,script='@图1 站定。'))
         return data
 

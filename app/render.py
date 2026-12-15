@@ -241,6 +241,10 @@ def submit(instance,graph,output,record,note,*,allow_long=False):
     raise RuntimeError(f'本地引擎提前退出，详见 {work}/startup.log')
 
 
+def actor_files(shot):
+    return ['AB'[i] if i<2 else f'C{i}' for i in shot.get('actors',[0,1])]
+
+
 def render(job,stage,note=print,update=None,verify_only=False,*,only=None):
     plan=check_plan(read(job/'分镜.json'))
     is_image=stage=='首帧'
@@ -273,21 +277,25 @@ def render(job,stage,note=print,update=None,verify_only=False,*,only=None):
             extra=None;materials={}
             if is_image and shot.get('still_mode') and not custom.is_file():
                 refs=job/'日常参考'
-                src=refs/'A.png';ref=True
-                if shot['still_mode']=='compose' and (refs/'B.png').is_file():extra=refs/'B.png'
+                actors=actor_files(shot)
+                src=refs/(actors[0]+'.png');ref=True
+                if shot['still_mode']=='compose' and len(actors)>1:
+                    second=refs/(actors[1]+'.png')
+                    if second.is_file():extra=second
+                    elif 'actors' in shot:raise ValueError(f'第 {num} 镜缺少第二位出镜人物图。')
                 if plan.get('story_input') and shot['still_mode']=='compose':
-                    for letter in 'AB':
+                    for letter,actor in zip('AB',actors):
                         angle=shot.get('view_'+letter)
                         if not angle:continue
                         if angle not in ('正面','侧面','背面'):raise ValueError('无效的人物视图。')
-                        chosen=refs/(letter+angle+'.png')
+                        chosen=refs/(actor+angle+'.png')
                         if chosen.is_symlink() or not chosen.is_file():raise ValueError(f'第 {num} 镜缺少 {letter} 的{angle}图。')
                         if letter=='A':src=chosen
                         else:extra=chosen
                     for kind,node_id,_ in material_slots(plan,bool(extra),shot):
                         if kind in ('场景参考','前镜构图'):path=job/'首帧'/f'{shot["ref"]:02}.png'
-                        elif kind=='侧面参考':path=refs/'A侧面.png'
-                        elif kind=='右侧面参考':path=refs/'B侧面.png'
+                        elif kind=='侧面参考':path=refs/(actors[0]+'侧面.png')
+                        elif kind=='右侧面参考':path=refs/(actors[1]+'侧面.png')
                         else:path=refs/(kind+'.png')
                         if path.is_symlink() or not path.is_file():raise ValueError(f'第 {num} 镜缺少{kind}图，请检查 {path}。')
                         materials[node_id]=path
