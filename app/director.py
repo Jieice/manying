@@ -160,6 +160,17 @@ class Director:
         self.count.current(saved.get('count',0));self.count.pack(side='left',padx=6)
         self.run=ttk.Button(controls,text='开始编排',command=self.start);self.run.pack(side='right')
         self.initial=self.inputs();self.story.focus_set()
+        for box in (self.story,self.brief):
+            box.edit_modified(False);box.bind('<<Modified>>',self.remember)
+        self.count.bind('<<ComboboxSelected>>',self.remember)
+
+    def remember(self,event):
+        if event.widget is not self.count:
+            if not event.widget.edit_modified():return
+            event.widget.edit_modified(False)
+        story,brief,count=self.inputs()
+        self.writer.director_draft=dict(story=story,brief=brief,count=count)
+        self.writer.autosave.schedule()
 
     def show(self,text):
         self.review.config(state='normal');self.review.delete('1.0','end');self.review.insert('1.0',text);self.review.config(state='disabled')
@@ -208,4 +219,5 @@ class Director:
         if self.inputs()!=self.initial:
             story,brief,count=self.inputs()
             self.writer.director_draft=dict(story=story,brief=brief,count=count)
+            self.writer.autosave.schedule()
         self.win.destroy();self.writer.win.grab_set();self.writer.text.focus_set()

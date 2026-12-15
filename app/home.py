@@ -5,10 +5,12 @@ import time
 import tkinter as tk
 from tkinter import ttk, messagebox
 from tkinter.scrolledtext import ScrolledText
+from tkinter.font import Font
 
 from PIL import Image, ImageDraw, ImageOps, ImageTk
 from engines import read, clip_range
 from direction import script_input, display_action
+from drafts import Draft, entries
 
 
 INK='#142f38'
@@ -56,6 +58,18 @@ def emblem(kind,bg):
     return im.resize((120,100),Image.Resampling.LANCZOS)
 
 
+def two_lines(text,font,width):
+    lines=['']
+    for char in text:
+        if font.measure(lines[-1]+char)>width:
+            if len(lines)==2:
+                while lines[-1] and font.measure(lines[-1]+'…')>width:lines[-1]=lines[-1][:-1]
+                lines[-1]+='…';break
+            lines.append('')
+        lines[-1]+=char
+    return '\n'.join(lines)
+
+
 def projects(root):
     rows=[]
     if not root.is_dir():return rows
@@ -90,8 +104,8 @@ def project_stage(job,plan):
     return 2
 
 
-def poster(job,size):
-    for file in ('首帧/01.png','指定首帧/01.png','日常参考/A.png'):
+def thumbnail(job,size,files):
+    for file in files:
         path=job/file
         try:
             if path.parent.is_symlink() or path.parent.is_junction() or path.is_symlink():continue
@@ -99,6 +113,11 @@ def poster(job,size):
                 if im.width*im.height>32_000_000:continue
                 return ImageOps.fit(im.convert('RGB'),size,Image.Resampling.LANCZOS)
         except (ValueError,OSError,Image.DecompressionBombError):continue
+
+
+def poster(job,size):
+    picture=thumbnail(job,size,('首帧/01.png','指定首帧/01.png','日常参考/A.png'))
+    if picture:return picture
     img=Image.new('RGB',size,MINT)
     img.paste(emblem('book',MINT),((size[0]-120)//2,(size[1]-100)//2))
     return img
@@ -113,6 +132,8 @@ class Home:
         self.materials,self.follow=materials,follow
         self.frame=tk.Frame(desk.root,bg=PAPER)
         self.page=''
+        self.sheet_job=None
+        self.sheet=0
         self.timer=None
         self.editor=None
         self.show()
@@ -159,11 +180,13 @@ class Home:
             self.settings_button.pack(side='right')
             if getattr(self.desk,'restart',False):self.settings_button.config(text='设置（重开生效）')
             button(strip,'素材库',self.materials).pack(side='right')
+            if page!='drafts':button(strip,'草稿箱',self.drafts).pack(side='right')
         area=tk.Frame(self.frame,bg=PAPER,padx=34,pady=22)
         area.pack(fill='both',expand=True)
         return area
 
     def landing(self):
+        if self.page=='novel' and not self.replace_ok():return
         area=self.layout('home')
         title=tk.Frame(area,bg=PAPER)
         title.pack(fill='x')
@@ -289,21 +312,76 @@ class Home:
         refresh()
         entry.focus_set()
 
+    def drafts(self,archived=False):
+        if not self.replace_ok():return
+        area=self.layout('drafts')
+        heading=tk.Frame(area,bg=PAPER);heading.pack(fill='x')
+        label(heading,'已归档' if archived else '草稿箱',27,bold=True).pack(side='left')
+        button(heading,'返回草稿箱' if archived else '已归档',lambda:self.drafts(not archived)).pack(side='right')
+        try:items=entries(self.jobs,archived)
+        except (OSError,ValueError) as exc:
+            label(area,f'无法读取草稿箱。{exc}',16,MUTED,wraplength=740).pack(anchor='w');return
+        if not items:
+            if archived:
+                label(area,'暂时没有归档的草稿。',16,MUTED).pack(anchor='w',pady=20);return
+            label(area,'还没有草稿。写故事或小说时，漫影会自动把进度存在这台电脑上。',16,MUTED).pack(anchor='w',pady=20)
+            button(area,'写个小故事',self.story,True).pack(anchor='w');return
+        hint='选中草稿就能恢复，已有作品会保留。' if archived else '选一份草稿，点「继续写」。创建作品后，草稿会自动归档。'
+        label(area,hint,16,MUTED).pack(anchor='w',pady=12)
+        buttons=tk.Frame(area,bg=PAPER);buttons.pack(side='bottom',fill='x',pady=(12,0))
+        box=tk.Listbox(area,exportselection=False,activestyle='none',relief='flat',font=(FONT,-17),fg=INK,
+                       selectbackground=TEAL,selectforeground='white',height=5)
+        scroll=ttk.Scrollbar(area,command=box.yview);scroll.pack(side='right',fill='y')
+        box.config(yscrollcommand=scroll.set);box.pack(fill='both',expand=True)
+        for stamp,_,kind,title,preview in items:
+            date=time.strftime('%m/%d  %H:%M',time.localtime(stamp/1e9))
+            box.insert('end',f'   {date}     {kind}     {title[:14]}     {preview[:24]}')
+        box.selection_set(0)
+        def choose(*_,archive=False):
+            if not box.curselection():return
+            path=items[box.curselection()[0]][1]
+            try:
+                item=Draft.open(path)
+                d=self.desk
+                if archive:
+                    if not messagebox.askyesno('归档草稿','从列表中收起这份草稿？本机文件仍在草稿箱的「已归档」目录。',parent=self.frame):return
+                    item.archive()
+                    if d.autosave.draft.path==path:
+                        d.autosave.draft=Draft(self.jobs,'小说')
+                        d.autosave.cancel()
+                        d.text.delete('1.0','end');d.clear()
+                    self.drafts();return
+                if archived:item.restore()
+                if item.kind=='剧情':
+                    from story_writer import Writer
+                    Writer(d,draft=item);return
+                data=item.data
+                if not d.clear():return
+                d.autosave.draft=item
+                d.look.set(data['look']);d.count.set(data['count']);d.default_voice.set(data['speaker'])
+                d.text.insert('1.0',data['script']);d.text.edit_reset();d.refresh_workflow()
+                self.novel()
+            except (OSError,ValueError,KeyError,TypeError,AttributeError,IndexError) as exc:
+                messagebox.showerror('无法读取草稿',f'请检查草稿文件。\n{exc}',parent=self.frame)
+        button(buttons,'恢复并继续写' if archived else '继续写',choose,True).pack(side='right')
+        if not archived:button(buttons,'归档',lambda:choose(archive=True)).pack(side='left')
+        box.bind('<Return>',choose);box.bind('<Double-Button-1>',choose);box.focus_set()
+
     def replace_ok(self):
-        return bool(self.desk.job or not self.source().strip() or messagebox.askyesno(
-            '放弃这段文字吗？','这段文字还没保存。继续会清空输入框，确定继续吗？',parent=self.frame,default='no'))
+        if self.desk.job:return True
+        if self.visible() and self.page=='novel' and self.editor and self.editor.edit_modified():self.sync_editor()
+        if self.desk.autosave.flush():return True
+        return messagebox.askyesno('草稿保存失败','请检查磁盘空间和写入权限。继续可能丢失刚才输入的文字，仍要继续吗？',parent=self.desk.root,default='no')
 
     def resume(self):
-        if self.replace_ok():self.desk.resume()
+        self.desk.resume()
 
     def open_job(self,job):
-        if not self.replace_ok():return
         self.desk.load_job(job)
 
     def story(self,sample=False):
         from story_writer import Writer
-        if not self.replace_ok():return
-        self.desk.clear()
+        if not self.desk.clear():return
         self.landing()
         writer=Writer(self.desk)
         if sample:writer.sample()
@@ -317,6 +395,10 @@ class Home:
         label(area,'先试一小段喜欢的情节。可以直接打字，也可以从下面选一种导入方式。',16,MUTED).pack(anchor='w',pady=6)
         tools=tk.Frame(area,bg=PAPER)
         tools.pack(fill='x',pady=6)
+        label(tools,'',15,TEAL,textvariable=d.draft_status).pack(side='right')
+        def new_novel():
+            if d.clear():self.novel()
+        button(tools,'另写一篇',new_novel).pack(side='right')
         def paste():
             try:text=self.frame.clipboard_get()
             except tk.TclError:
@@ -325,7 +407,7 @@ class Home:
             self.editor.focus_set()
         button(tools,'粘贴文字',paste).pack(side='left')
         for title,fn in [('打开小说文件',d.load),('从章节里选',d.chapter)]:
-            button(tools,title,lambda f=fn:f() if self.replace_ok() else None).pack(side='left',padx=6)
+            button(tools,title,fn).pack(side='left',padx=6)
         foot=tk.Frame(area,bg=PAPER)
         foot.pack(fill='x',side='bottom',pady=(16,0))
         def submit():
@@ -355,6 +437,7 @@ class Home:
             self.notice.config(text=hint)
             go.config(text='选人物图片' if linked else '帮我安排镜头',state='normal' if 0<len(text)<=18000 else 'disabled')
             box.edit_modified(False)
+        self.sync_editor=sync
         box.bind('<<Modified>>',lambda _:sync() if box.edit_modified() else None)
         sync()
         box.focus_set()
@@ -376,10 +459,10 @@ class Home:
         if (d.job/'剧情草稿.json').exists():button(header,'修改剧情',d.write).pack(side='right')
         label(header,name[:26],25,bold=True).pack(side='left')
         seconds=sum(clip_range(s)[1] for s in shots)/24
-        label(area,f'{len(shots)} 个镜头，约 {seconds:.1f} 秒。已保存到这台电脑。',16,MUTED).pack(anchor='w',pady=(0,14))
-        panel=tk.Frame(area,bg='white',padx=18,pady=18)
+        label(area,f'{len(shots)} 个镜头，约 {seconds:.1f} 秒。已保存到这台电脑。',16,MUTED).pack(anchor='w',pady=(0,10))
+        panel=tk.Frame(area,bg='white',padx=14,pady=12)
         panel.pack(fill='x')
-        picture=ImageTk.PhotoImage(poster(d.job,(310,174)))
+        picture=ImageTk.PhotoImage(poster(d.job,(240,135)))
         pic=label(panel,'',image=picture)
         pic.image=picture
         pic.pack(side='left',padx=(0,22))
@@ -401,20 +484,68 @@ class Home:
             primary=('生成动态成片',lambda:d.start('movie'))
             second=('只看图片预演',lambda:d.start('preview'))
         label(group,title,22,bold=True).pack(anchor='w',pady=(5,6))
-        label(group,hint,16,MUTED,wraplength=390).pack(anchor='w')
+        label(group,hint,16,MUTED,wraplength=485).pack(anchor='w')
         actions=tk.Frame(group,bg='white')
         actions.pack(side='bottom',fill='x',pady=(10,3))
         button(actions,*primary,True).pack(side='left')
         button(actions,*second).pack(side='left',padx=8)
         bar=tk.Frame(area,bg=PAPER)
         bar.pack(fill='x',pady=(12,4))
-        label(bar,'镜头清单',20,bold=True).pack(side='left')
+        label(bar,'分镜',20,bold=True).pack(side='left')
+        label(bar,'点画面修改这一镜',15,MUTED).pack(side='left',padx=14)
         if stage>=3:button(bar,'逐镜查看',lambda:d.open('看片.html')).pack(side='right')
         button(bar,'打开作品目录',lambda:d.open('')).pack(side='right')
-        review=ScrolledText(area,height=3,width=38,bg='white',fg=INK,font=(FONT,-16),wrap='char',
-                            relief='flat',padx=15,pady=8,spacing3=7)
-        review.pack(fill='both',expand=True)
-        for i,s in enumerate(shots,1):
+        rail=tk.Frame(area,bg=PAPER)
+        rail.pack(fill='both',expand=True)
+        rail.columnconfigure((0,1,2),weight=1,uniform='cards')
+        pages=(len(shots)+2)//3
+        if self.sheet_job!=d.job:self.sheet=0;self.sheet_job=d.job
+        self.sheet=min(self.sheet,pages-1)
+        def turn(offset):
+            self.sheet+=offset
+            for child in rail.winfo_children():child.destroy()
+            if pages>1:
+                back.config(state='normal' if self.sheet else 'disabled')
+                forward.config(state='normal' if self.sheet+1<pages else 'disabled')
+                pos.config(text=f'{self.sheet+1} / {pages}')
+            self.shot_cards(rail,shots)
+        if pages>1:
+            back=button(bar,'上一页',lambda:turn(-1));back.pack(side='left')
+            pos=label(bar,'',15,MUTED);pos.pack(side='left')
+            forward=button(bar,'下一页',lambda:turn(1));forward.pack(side='left')
+        turn(0)
+
+    def shot_cards(self,rail,shots):
+        d=self.desk
+        job=d.job
+        start=self.sheet*3
+        font=Font(root=rail,family=FONT,size=-15)
+        for i in range(start,min(start+3,len(shots))):
+            s=shots[i]
+            col=i-start
+            card=tk.Frame(rail,bg='white',cursor='hand2')
+            card.grid(row=0,column=col,sticky='nsew',padx=(0 if not col else 6,0 if col==2 else 6))
+            kind='接拍' if s.get('chain') else '切镜' if s.get('cut') else '开场' if not i else '独立'
+            head=tk.Frame(card,bg='white',padx=10,pady=6);head.pack(fill='x')
+            edit=button(head,f'第 {i+1} 镜',lambda index=i:d.edit(index))
+            edit.configure(font=(FONT,-16,'bold'),padx=0,pady=0);edit.pack(side='left')
+            label(head,f'{kind}    {clip_range(s)[1]/24:.1f} 秒',14,MUTED).pack(side='right')
+            image=tk.Canvas(card,bg=MINT,height=106,bd=0,width=1,highlightthickness=0)
+            image.pack(fill='x')
+            files=[f'首帧/{i+1:02}.png',f'指定首帧/{i+1:02}.png']
+            picture=thumbnail(job,(480,270),files)
+            def draw(event,canvas=image,pic=picture,chain=s.get('chain')):
+                width=event.width
+                canvas.delete('all')
+                if not pic:
+                    canvas.create_text(width/2,53,text='预演后显示画面',font=(FONT,-15),fill=TEAL)
+                    return
+                canvas.image=ImageTk.PhotoImage(ImageOps.contain(pic,(max(1,width),106),Image.Resampling.LANCZOS))
+                canvas.create_image(width/2,53,image=canvas.image)
+                if chain:
+                    canvas.create_rectangle(0,81,72,106,fill=INK,outline='')
+                    canvas.create_text(36,93,text='结束构图',font=(FONT,-13),fill='white')
+            image.bind('<Configure>',draw)
             who=s.get('talker')
             actor=s.get('voice','旁白')
             if who:
@@ -424,8 +555,11 @@ class Home:
                     names=['左侧角色','右侧角色']
                 actor=(names[index] or '角色')+'说'
             text=actor+'  “'+s['line']+'”' if s.get('line') else display_action(s)
-            review.insert('end',f'第 {i} 镜     {clip_range(s)[1]/24:.1f} 秒      {text}\n')
-        review.config(state='disabled')
+            text=' '.join(text.split())
+            caption=label(card,two_lines(text,font,232),15,height=2)
+            caption.pack(anchor='w',padx=10,pady=6)
+            for part in (card,head,image,caption,*head.winfo_children()):
+                if part!=edit:part.bind('<Button-1>',lambda e,index=i:d.edit(index))
 
     def working(self):
         area=self.layout('busy')

@@ -9,6 +9,7 @@ from actors import STILLS, assets, QUIET
 from engines import PRESETS, check_plan, clip_range, save, read
 from studio import project, JOBS
 from daily import photo
+from drafts import Autosave, Draft
 from direction import bind_roles, role_labels, speech_action, display_action, ANGLE, FACING, CAMERA, SPEECH, dialogue, direction, frame_direction, view_for, TURN, CUTS, split_cut, pair_direction
 
 MODES=('按场景重画首帧','同框图直接开拍')
@@ -203,7 +204,7 @@ def create(data):
 
 
 class Writer:
-    def __init__(self,desk,initial_card=None):
+    def __init__(self,desk,initial_card=None,*,draft=None):
         self.desk=desk;self.win=w=tk.Toplevel(desk.root);w.title('写剧情    ·    漫影助手');w.transient(desk.root);w.grab_set()
         w.geometry(f'{min(1060,w.winfo_screenwidth()-40)}x{min(720,w.winfo_screenheight()-90)}');w.minsize(900,620)
         paper='#f4f7f6'
@@ -227,7 +228,9 @@ class Writer:
         self.direct_btn=tk.Button(foot,text='导演编排',command=self.direct,bg='#d9ebe7',fg='#08615d',relief='flat',padx=15,pady=7)
         self.direct_btn.pack(side='right',padx=8)
         self.go=tk.Button(foot,text='创建分镜',command=self.commit,bg='#086e69',fg='white',relief='flat',padx=17,pady=7);self.go.pack(side='right')
-        self.tip=tk.StringVar(w);tk.Label(foot,textvariable=self.tip,bg=paper,fg='#086e69',wraplength=550,justify='left').pack(side='left')
+        self.draft_status=tk.StringVar(w)
+        tk.Label(foot,textvariable=self.draft_status,bg=paper,fg='#51686c',wraplength=110).pack(side='right',padx=6)
+        self.tip=tk.StringVar(w);tk.Label(foot,textvariable=self.tip,bg=paper,fg='#086e69',wraplength=450,justify='left').pack(side='left')
         side=tk.Frame(w,bg='#e2ebe8',padx=15,pady=14);side.pack(side='right',fill='y',padx=(0,16),pady=(14,0))
         tk.Label(side,text='分镜预览',bg='#e2ebe8',fg='#163e3a',font=('Microsoft YaHei UI',12,'bold')).pack(anchor='w')
         self.preview=ScrolledText(side,state='disabled',wrap='char',width=32,height=10,font=('Microsoft YaHei UI',-15),bg='#e2ebe8',relief='flat',spacing2=4,spacing3=4,fg='#203740');self.preview.pack(fill='both',expand=True,pady=6)
@@ -288,7 +291,14 @@ class Writer:
         self.look.bind('<<ComboboxSelected>>',self.refresh)
         for field in self.names+self.descs+[self.scene,self.title]:field.trace_add('write',self.schedule)
         self.title.set('我的短片')
-        if initial_card:
+        self.director_draft=None
+        if draft:
+            self.job=None
+            try:self.restore(draft.data)
+            except Exception:
+                if self.pending:w.after_cancel(self.pending)
+                w.destroy();raise
+        elif initial_card:
             try:self.apply_material(initial_card)
             except Exception as e:messagebox.showerror('检查素材',str(e),parent=w)
             if not self.job:
@@ -300,8 +310,25 @@ class Writer:
         elif not self.job:
             source=desk.text.get('1.0','end-1c').strip()
             if source:self.text.insert('1.0',source)
-        self.refresh();self.text.focus_set();self.initial=self.data()
+        self.refresh();self.text.focus_set();self.initial=self.snapshot()
+        self.autosave=Autosave(w,draft or Draft(JOBS,'剧情'),self.changed_snapshot,self.draft_status)
+        self.restored=self.autosave.draft.revision
+        if draft:self.draft_status.set('已恢复草稿')
+        if initial_card:self.initial=None;self.autosave.schedule()
         self.win.protocol('WM_DELETE_WINDOW',self.close)
+
+    def snapshot(self):
+        data=self.data()
+        data['script']=self.text.get('1.0','end-1c')
+        data['director_draft']=self.director_draft
+        return data
+
+    def changed_snapshot(self):
+        data=self.snapshot()
+        if data==self.initial and self.autosave.draft.revision==self.restored:
+            self.draft_status.set('已恢复草稿' if self.restored else '')
+            return None
+        return data
 
     def direct(self):
         from director import Director
@@ -311,30 +338,47 @@ class Writer:
 
     def close(self):
         if getattr(self,'directing',False):return
-        if (self.data()!=self.initial or getattr(self,'director_draft',None)) and not messagebox.askyesno('关闭剧情','当前改动尚未创建分镜，确定放弃改动吗？',parent=self.win):return
+        if not self.autosave.flush() and not messagebox.askyesno('草稿保存失败','请检查磁盘空间和写入权限。仍要放弃未保存的修改吗？',parent=self.win,default='no'):return
         if self.pending:self.win.after_cancel(self.pending)
         self.win.destroy()
+        home=self.desk.home
+        if home.visible() and home.page=='drafts':home.drafts()
 
     def data(self):
         return dict(director=self.director.copy(),title=self.title.get().strip(),look=self.look.get(),direct=self.mode.current()==1,paths=self.paths[:],
                     names=[v.get().strip() for v in self.names],descs=[v.get().strip() for v in self.descs],scene=self.scene.get().strip(),
                     script=self.text.get('1.0','end-1c').strip(),views=[v.copy() for v in self.views],clean_ref=self.clean.get(),pace=self.pace.get(),motion=self.motion.get(),materials=self.materials.copy())
 
-    def restore(self):
-        data=read(self.job/'剧情草稿.json');self.director=data.get('director',{});self.title.set(data['title']);self.look.set(data['look']);self.mode.current(int(data['direct']))
+    def restore(self,data=None):
+        local=data is not None
+        if not local:data=read(self.job/'剧情草稿.json')
+        self.director=data.get('director',{});self.director_draft=data.get('director_draft')
+        self.title.set(data['title']);self.look.set(data['look']);self.mode.current(int(data['direct']))
+        missing=[]
+        def image_path(value,name):
+            if not value:return ''
+            path=Path(value) if local else self.job/'日常参考'/(name+'.png')
+            if local and not path.is_file():
+                missing.append(path.name);return ''
+            return str(path)
         for i in range(2):
-            if data['paths'][i]:self.choose(i,self.job/'日常参考'/('AB'[i]+'.png'))
+            path=image_path(data['paths'][i],'AB'[i])
+            if path:self.choose(i,path)
             self.names[i].set(data['names'][i]);self.descs[i].set(data['descs'][i])
         for i,views in enumerate(data.get('views',[])[:2]):
-            self.views[i]={v:str(self.job/'日常参考'/('AB'[i]+v+'.png')) for v in ('正面','侧面','背面') if v in views}
+            for v in ('正面','侧面','背面'):
+                if v in views:
+                    path=image_path(views[v] if local else True,'AB'[i]+v)
+                    if path:self.views[i][v]=path
             if self.views[i]:self.picks[i].set(' / '.join(self.views[i]))
         for kind in ('场景','道具'):
             item=data.get('materials',{}).get(kind)
-            if item:self.bind_material(kind,dict(item,path=str(self.job/'日常参考'/(kind+'.png')) if item.get('path') else ''))
+            if item:self.bind_material(kind,dict(item,path=image_path(item.get('path'),kind)))
         self.scene.set(data['scene']);self.text.insert('1.0',data['script']);self.motion.set(data['motion'])
         self.clean.set(data.get('clean_ref',True))
         self.pace.set(data.get('pace',False))
-        self.go.config(text='另存为新作品')
+        if not local:self.go.config(text='另存为新作品')
+        if missing:messagebox.showinfo('部分图片已移动','文字已恢复，请重新选取缺少的图片。\n'+'、'.join(missing),parent=self.win)
 
     def library_pick(self,kind,index=0):
         from materials import MaterialLibrary
@@ -441,11 +485,14 @@ class Writer:
             self.text.edit_modified(False);self.schedule();self.menu()
 
     def schedule(self,*_):
+        if hasattr(self,'autosave'):
+            self.draft_status.set('正在保存…');self.autosave.schedule()
         if self.pending:self.win.after_cancel(self.pending)
         self.pending=self.win.after(140,self.refresh)
 
     def refresh(self,*_):
         if self.pending:self.win.after_cancel(self.pending);self.pending=None
+        if hasattr(self,'autosave'):self.autosave.schedule()
         p=self.preview;p.config(state='normal');p.delete('1.0','end');self.text.tag_remove('mention','1.0','end')
         data=self.data();self.go.config(state='disabled')
         for i,name in enumerate(data['names']):
@@ -514,4 +561,5 @@ class Writer:
         try:job=create(self.data())
         except Exception as e:messagebox.showerror('检查剧情',str(e),parent=self.win);return
         if self.pending:self.win.after_cancel(self.pending)
+        if self.autosave.flush():self.autosave.finish()
         self.win.destroy();self.desk.load_job(job);self.desk.say('剧情已保存。可直接生成动态成片，或先预演检查构图。再点「写剧情」可修改原稿并另存。')

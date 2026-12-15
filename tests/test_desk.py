@@ -13,6 +13,7 @@ import numpy as np
 from PIL import Image
 
 import desk
+import drafts
 import config
 import edit
 import jianying
@@ -99,12 +100,90 @@ class DeskTest(unittest.TestCase):
         self.assertEqual(app.text.get('1.0','end-1c'),'雨越下越大。')
         self.hit('简易模式')
         self.assertEqual(app.home.page,'novel')
-        with patch.object(messagebox,'askyesno',return_value=False) as confirm:
+        app.home.editor.insert('end','尚未保存')
+        with patch.object(drafts.Draft,'write',side_effect=OSError('磁盘已满')), patch.object(messagebox,'askyesno',return_value=False) as confirm:
             app.close()
-            self.hit('回到首页',app.home.frame)
-            self.hit('写个小故事',app.home.frame)
+            self.hit('另写一篇',app.home.frame)
             self.assertEqual(confirm.call_count,2)
-            self.assertEqual(app.home.source(),'雨越下越大。')
+            self.assertEqual(app.home.source(),'雨越下越大。尚未保存')
+
+    def test_novel_drafts(self):
+        home=self.app.home
+        self.hit('把小说做成视频',home.frame)
+        home.editor.insert('1.0','第一篇，下雨。')
+        self.wait_for(lambda:self.app.draft_status.get()=='草稿已保存')
+        self.hit('另写一篇',home.frame)
+        home.editor.insert('1.0','第二篇，天晴。')
+        self.hit('回到首页',home.frame)
+        self.assertEqual(len(drafts.entries(desk.JOBS)),2)
+        self.hit('草稿箱',home.frame)
+        self.hit('继续写',home.frame)
+        self.assertEqual(home.editor.get('1.0','end-1c'),'第二篇，天晴。')
+        other=drafts.Draft.open(self.app.autosave.draft.path)
+        home.editor.insert('end','出门。')
+        self.hit('草稿箱',home.frame)
+        other.write(dict(other.data,script='第二篇的另一版'))
+        self.assertEqual(len(drafts.entries(desk.JOBS)),3)
+        self.assertNotEqual(other.path,self.app.autosave.draft.path)
+        with patch.object(messagebox,'askyesno',return_value=True):self.hit('归档',home.frame)
+        self.assertEqual(len(drafts.entries(desk.JOBS)),2)
+        self.assertTrue(other.path.is_file())
+        self.hit('已归档',home.frame)
+        self.hit('恢复并继续写',home.frame)
+        self.assertIn('出门。',home.editor.get('1.0','end-1c'))
+        self.assertEqual(len(drafts.entries(desk.JOBS)),3)
+
+    def test_story_drafts(self):
+        home=self.app.home
+        writer=story_writer.Writer
+        writers=[]
+        def open_writer(*args,**kwargs):
+            w=writer(*args,**kwargs);writers.append(w);return w
+        self.enterContext(patch.object(story_writer,'Writer',side_effect=open_writer))
+        self.hit('写个小故事',home.frame)
+        w=writers[-1]
+        path=self.base/'阿澄.png'
+        Image.new('RGB',(960,544),'blue').save(path)
+        w.choose(0,path);w.views[0]={'背面':str(path)}
+        w.scene.set('车站');w.title.set('下雨天')
+        w.bind_material('道具',dict(name='雨伞',text='红伞',path=str(path)))
+        w.text.insert('1.0','@阿澄 说：“走吧。”\n')
+        self.wait_for(lambda:w.draft_status.get()=='草稿已保存')
+        self.hit('导演编排',w.win)
+        director=next(x for x in widgets(w.win) if isinstance(x,tk.Toplevel))
+        boxes=[x for x in widgets(director) if isinstance(x,tk.Text) and x['state']=='normal']
+        boxes[-1].insert('end','缓慢推近')
+        self.hit('返回',director)
+        w.text.insert('end','@阿澄 转身。')
+        w.close();self.root.update()
+        self.hit('草稿箱',home.frame);self.hit('继续写',home.frame)
+        w=writers[-1]
+        self.assertEqual(w.director_draft['brief'],'缓慢推近')
+        self.assertEqual(w.data()['script'],'@阿澄 说：“走吧。”\n@阿澄 转身。')
+        self.assertEqual(w.views[0]['背面'],str(path))
+        self.assertEqual(w.materials['道具']['name'],'雨伞')
+        self.assertEqual(w.scene.get(),'车站')
+        path.rename(self.base/'移动图片.png')
+        w.close();self.hit('继续写',home.frame)
+        self.assertFalse(writers[-1].paths[0])
+        writers[-1].close()
+        (self.base/'移动图片.png').rename(path)
+        self.hit('继续写',home.frame)
+        w=writers[-1]
+        self.assertEqual(w.paths[0],str(path))
+        self.hit('创建分镜',w.win)
+        self.assertEqual(drafts.entries(desk.JOBS),[])
+        original=self.app.job/'剧情草稿.json'
+        before=original.read_bytes()
+        self.hit('修改剧情',home.frame)
+        w=writers[-1];w.text.insert('end','\n@阿澄 微笑。');w.close()
+        self.assertEqual(original.read_bytes(),before)
+        self.assertEqual(len(drafts.entries(desk.JOBS)),1)
+        path.rename(self.base/'已移走.png')
+        self.hit('草稿箱',home.frame);self.hit('继续写',home.frame)
+        self.assertTrue(writers[-1].paths[0])
+        self.assertIn('微笑',writers[-1].data()['script'])
+        writers[-1].close()
 
     def test_story_shortcuts(self):
         home=self.app.home
@@ -201,6 +280,28 @@ class DeskTest(unittest.TestCase):
         bad.save()
         self.assertEqual(config.LOCAL.read_bytes(), b'{')
         bad.win.destroy()
+
+    def test_shot_cards(self):
+        home=self.app.home
+        job=studio.project('分页')
+        shots=[dict(frame='海边',action=f'动作{i}',voice='无台词',line='') for i in range(1,6)]
+        desk.save(job/'分镜.json',dict(title='试镜',shots=shots))
+        (job/'首帧').mkdir()
+        Image.new('RGB',(640,352),'green').save(job/'首帧/04.png')
+        self.app.load_job(job)
+        self.hit('下一页',home.frame)
+        self.hit('第 4 镜',home.frame)
+        win=next(w for w in widgets(self.root) if isinstance(w,tk.Toplevel))
+        self.assertTrue(any(isinstance(w,ttk.Label) and w['text']=='第 4 镜，共 5 镜' for w in widgets(win)))
+        box=next(w for w in widgets(win) if isinstance(w,tk.Text) and w.get('1.0','end-1c')=='动作4')
+        box.insert('end','转身')
+        self.hit('保存全部修改',win)
+        actual=desk.read(job/'分镜.json')['shots']
+        self.assertEqual(actual[3]['action'],'动作4转身')
+        self.assertEqual(actual[:3]+actual[4:],shots[:3]+shots[4:])
+        self.assertEqual(home.sheet,1)
+        self.hit('上一页',home.frame)
+        self.assertEqual(home.sheet,0)
 
     def test_chain_and_restore(self):
         job = studio.project('两镜测试')

@@ -10,6 +10,7 @@ import os
 from copy import deepcopy
 import queue
 from task_status import TaskStatus
+from drafts import Autosave, Draft
 from direction import script_input, set_talker
 import threading
 import traceback
@@ -176,6 +177,10 @@ class Desk:
         btn(f,'试一镜',lambda:self.trial(False));btn(f,'播放试镜',lambda:self.trial(True),lock=False)
         self.story_title=self.title.cget('text')
         self.show_input()
+        self.draft_status=tk.StringVar(root)
+        self.autosave=Autosave(root,Draft(JOBS,'小说'),self.novel_snapshot,self.draft_status)
+        self.count.trace_add('write',self.autosave.schedule)
+        for field in (self.look,self.default_voice):field.bind('<<ComboboxSelected>>',self.autosave.schedule,add='+')
         self.text.bind('<<Modified>>',self.on_input)
         self.refresh_workflow()
         workspace.pack(fill='both',expand=True,before=self.input_hint)
@@ -254,10 +259,18 @@ class Desk:
         body.pack(fill='both',expand=True)
         body.insert('1.0',(ROOT/'docs/guide.md').read_text('utf-8-sig'));body.config(state='disabled')
 
+    def novel_snapshot(self):
+        if self.job:return None
+        text=self.text.get('1.0','end-1c')
+        if not text.strip() and not self.autosave.draft.path:return None
+        return dict(script=text,look=self.look.get(),count=self.count.get(),speaker=self.default_voice.get())
+
     def on_input(self,event):
         if not self.text.edit_modified():return
         self.text.edit_modified(False)
-        if not self.busy and not self.job:self.refresh_workflow()
+        if not self.busy and not self.job:
+            if self.text.get('1.0','end-1c').strip() or self.autosave.draft.path:self.draft_status.set('正在保存…')
+            self.autosave.schedule();self.refresh_workflow()
 
     def workflow(self):
         if not self.job:
@@ -300,13 +313,18 @@ class Desk:
         if self.job and not self.busy and hasattr(self,'home') and self.home.visible() and self.home.page!='busy':
             self.home.project()
 
-    def clear(self):
+    def clear(self,*,created=False):
+        if created:
+            if self.autosave.flush():self.autosave.finish()
+        elif not self.home.replace_ok():return False
+        self.autosave.draft=Draft(JOBS,'小说');self.draft_status.set('')
         if self.job:self.default_voice.set(SYSTEM if self.look.get()=='经典二维' else self.novel_voice)
         self.look.config(state='readonly');self.default_voice.config(state='readonly');self.job=None;self.spin.config(state='readonly');self.count.set(2)
         self.story_title='输入故事    可以粘贴小说片段，也可以直接用 @人物 写日常剧情。'
         self.show_input();self.status.set('请写剧情或导入原文。');self.progress.config(value=0)
         self.text.config(state='normal');self.text.delete('1.0','end');self.text.edit_reset()
         self.refresh_workflow()
+        return True
 
     def load(self,path=None):
         if not path:
@@ -314,7 +332,8 @@ class Desk:
         if path:
             try:
                 text=source_text(Path(path))
-                self.clear();self.text.insert('1.0',text);self.story_title=f'{Path(path).name}    /    {len(text)} 字，可删减后生成';self.show_input()
+                if not self.clear():return
+                self.text.insert('1.0',text);self.story_title=f'{Path(path).name}    /    {len(text)} 字，可删减后生成';self.show_input()
                 self.refresh_workflow()
                 if self.home.visible():self.home.novel()
             except Exception as e:messagebox.showerror('读取失败',str(e))
@@ -351,7 +370,7 @@ class Desk:
         path=filedialog.askdirectory(title='选择作品文件夹',initialdir=JOBS)
         if path:self.load_job(Path(path))
 
-    def load_job(self,job):
+    def load_job(self,job,*,created=False):
         if job.resolve().parent!=JOBS.resolve() or not (job/'原文.txt').is_file():
             messagebox.showerror('作品目录无效','请从作品目录选择已有项目。');return
         try:
@@ -359,7 +378,8 @@ class Desk:
             plan=check_plan(read(job/'分镜.json')) if (job/'分镜.json').is_file() else None
         except (ValueError,OSError,TypeError,KeyError,AttributeError) as exc:
             messagebox.showerror('作品未打开',f'读取作品失败，请检查原文和分镜。\n{exc}',parent=self.root);return
-        self.clear();self.job=job;self.text.insert('1.0',original);self.text.config(state='disabled')
+        if not self.clear(created=created):return
+        self.job=job;self.text.insert('1.0',original);self.text.config(state='disabled')
         name=job.name
         if plan:
             name=plan.get('title') or name
@@ -391,7 +411,7 @@ class Desk:
         try:os.startfile(str(path))
         except OSError as exc:messagebox.showerror('打开失败',str(exc),parent=self.root)
 
-    def edit(self):
+    def edit(self,initial=0):
         if not self.job or not (self.job/'分镜.json').exists():
             self.say('先点击“拆成分镜”，或继续已有作品。');return
         dlg=tk.Toplevel(self.root);dlg.title('编辑镜头');dlg.geometry(f'{min(1040,dlg.winfo_screenwidth()-40)}x{min(710,dlg.winfo_screenheight()-85)}');dlg.transient(self.root);dlg.grab_set()
@@ -641,7 +661,7 @@ class Desk:
         ttk.Button(nav,text='上一镜',command=lambda:turn(-1)).pack(side='left');ttk.Button(nav,text='下一镜',command=lambda:turn(1)).pack(side='left')
         ttk.Button(nav,text='把当前首帧存为基准图',command=add_still).pack(side='left',padx=10)
         ttk.Button(nav,text='播放未剪原片',command=raw_clip).pack(side='left')
-        ttk.Button(nav,text='保存全部修改',command=commit).pack(side='right');show(0)
+        ttk.Button(nav,text='保存全部修改',command=commit).pack(side='right');show(min(initial,len(shots)-1))
 
     def compare_rain(self):
         path=JOBS/'听雨三镜版/高分采样'/FULL_HD/'768与1080同步对照.mp4'
@@ -720,7 +740,7 @@ class Desk:
             text=self.text.get('1.0','end')
             if script_input(text):
                 self.say('检测到 @角色。点「写剧情」绑定图片，文字会带入新窗口。');return
-            try:self.load_job(project(text));self.count.set(n)
+            try:self.load_job(project(text),created=True);self.count.set(n)
             except Exception as exc:messagebox.showerror('检查原文',str(exc));return
         look=self.look.get();self.look.config(state='disabled')
         speaker=self.default_voice.get();self.default_voice.config(state='disabled')
