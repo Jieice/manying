@@ -137,6 +137,7 @@ class Desk:
         self.progress=ttk.Progressbar(main,mode='determinate');self.progress.pack(fill='x')
         f=row((8,0));btn(f,'打开作品目录',lambda:self.open(''),lock=False);btn(f,'分镜看片页',lambda:self.open('看片.html'),lock=False)
         btn(f,'播放预演',lambda:self.open('预演.mp4'),lock=False);btn(f,'播放成片',lambda:self.open('成片.mp4'),lock=False)
+        btn(f,'导出剪映草稿',lambda:self.start('draft'))
         more=tk.Frame(workspace,bg=PAPER)
         self.log=ScrolledText(workspace,height=4,bg='#e4e9e8',fg=INK,relief='flat',bd=0,padx=10,pady=6,state='disabled',wrap='word')
         def switch(panel):
@@ -649,6 +650,16 @@ class Desk:
     def start(self,mode,*,only=None):
         if self.busy:return
         n=self.count.get()
+        draft_root=None
+        if mode=='draft':
+            if not self.job or not (self.job/'视频/01.mp4').is_file():
+                self.say('先生成普通版动态成片，再导出剪映草稿。');return
+            import jianying
+            try:draft_root=jianying.draft_root()
+            except (OSError,ValueError) as exc:messagebox.showerror('导出剪映草稿',str(exc));return
+            if not messagebox.askokcancel('导出剪映草稿',
+                    f'将普通版分镜、字幕和声音分轨保存到新草稿。\n{draft_root}\n\n'
+                    '本机有分离模型时，首次用 CPU 拆分对白与环境声可能需要十几分钟，之后可复用。没有模型时保留分角色原声。继续吗？'):return
         if mode in MODES:
             stem=f'{only or 1:02}'
             if not self.job or not (self.job/'分镜.json').is_file() or not (self.job/'首帧'/f'{stem}.png').is_file():
@@ -692,6 +703,7 @@ class Desk:
         def task():
             try:
                 if mode in MODES:produce(self.job,mode,notify,only=only)
+                elif mode=='draft':work(self.job,mode,n,notify,look,speaker,draft_root=draft_root)
                 else:work(self.job,mode,n,notify,look,speaker)
             except InterruptedError as exc:self.events.put(str(exc))
             except Exception as exc:
@@ -705,6 +717,8 @@ class Desk:
             if msg is not None:
                 if not isinstance(msg,tuple):self.say(msg)
                 self.tracker.feed(msg)
+                if isinstance(msg,str) and msg.startswith('剪映草稿已完成，'):
+                    self.tracker.result='剪映草稿已保存，'+Path(msg.partition('，')[2]).name
                 if self.tracker.steps:
                     current,total=self.tracker.steps
                     self.progress.stop();self.progress.config(mode='determinate',maximum=total,value=current)

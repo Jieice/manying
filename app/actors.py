@@ -54,7 +54,7 @@ def own_audio(job,num):
     return next((p for ext in ('wav','mp3','m4a','flac') if (p:=job/'指定旁白'/f'{num}.{ext}').is_file()),None)
 
 
-def prepare(job,plan,note=print):
+def prepare(job,plan,note=print,*,cache_only=False):
     from render import fingerprint_file
     refs=assets(SPEECH,'wav');texts=assets(SPEECH,'txt');todo=[];paths={}
     out=job/'角色配音';log=job/'运行记录/配音'
@@ -72,6 +72,7 @@ def prepare(job,plan,note=print):
             note(f'复用 {num} 镜配音，{actor}');continue
         todo.append(dict(speaker=actor,ref=str(ref),prompt=prompt,text=s['line'].strip(),seed=s.get('voice_seed',42),out=str(dst)))
     if todo:
+        if cache_only:raise ValueError('请先完成角色配音预演，再导出剪映草稿。')
         missing=[p.name for p in voice_files(BASE) if not p.is_file()]
         if missing:raise ValueError('角色外配缺少 '+ '、'.join(missing)+'。请检查环境设置，或在编辑分镜中改用系统慧慧。')
         out.mkdir(exist_ok=True);log.mkdir(parents=True,exist_ok=True)

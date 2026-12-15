@@ -15,6 +15,7 @@ from PIL import Image
 import desk
 import config
 import edit
+import jianying
 import render
 import resample
 import story_writer
@@ -397,6 +398,14 @@ class DeskTest(unittest.TestCase):
         self.assertEqual(calls, [('首帧', 0), ('首帧', 1), ('视频', 0), ('视频', 1)])
         timeline = desk.read(job/'成片时间线.json')
         self.assertEqual([(r['start_frame'], r['frames']) for r in timeline], [(0, 158), (158, 158)])
+        # 输入图正确也不能保证模型输出首帧没有重绘，直接检查编码后的接缝。
+        pixels = edit.run([edit.FF, '-v', 'error', '-i', job/'成片.mp4', '-an', '-vf',
+                           'trim=start_frame=157:end_frame=166,setpts=PTS-STARTPTS,crop=640:256:0:0',
+                           '-pix_fmt', 'gray', '-f', 'rawvideo', '-'], job)
+        frames = np.frombuffer(pixels, np.uint8).reshape(9, -1).astype(float)
+        change = np.abs(np.diff(frames, axis=0)).mean(axis=1)
+        self.assertLess(change[0], 1, change)
+        self.assertGreater(np.abs(frames[-1]-frames[0]).mean(), 2)
         subtitles = (job/'字幕.srt').read_text('utf-8')
         audio = edit.samples(job/'成片.mp4', job)[:, 0]
         for i, row in enumerate(timeline):
@@ -409,6 +418,35 @@ class DeskTest(unittest.TestCase):
         self.assertEqual([r['speaker'] for r in preview], ['指定旁白', '指定旁白'])
         page = (job/'看片.html').read_text('utf-8')
         self.assertLess(page.index('对白 · 图2'), page.index('对白 · 图1'))
+        try:jianying.writer()
+        except ValueError:return  # 剪映导出是可选依赖。
+        root=self.base/'剪映草稿'
+        root.mkdir()
+        with patch.object(jianying,'draft_root',return_value=root), patch.object(config,'VOICE_BASE',self.base):
+            self.hit('导出剪映草稿')
+            self.wait_for(lambda: not self.app.busy)
+        self.assertTrue(self.app.tracker.result.startswith('剪映草稿已保存'), self.app.log.get('1.0','end'))
+        folder=Path((job/'剪映草稿.txt').read_text('utf8'))
+        self.assertEqual(folder.parent,root)
+        doc=desk.read(folder/'draft_content.json')
+        self.assertEqual(doc['duration'],round(316*1e6/24))
+        self.assertEqual({t['name']:len(t['segments']) for t in doc['tracks']},
+                         {'分镜':2,'原声 · 图1':1,'原声 · 图2':1,'对白与旁白字幕':2})
+        for group in ('videos','audios'):
+            for material in doc['materials'][group]:
+                path=Path(material['path'])
+                self.assertTrue(path.is_file() and path.parent==folder/'Resources')
+
+    def test_draft_paths_and_cuts(self):
+        with patch.dict(os.environ,LOCALAPPDATA=str(self.base)):
+            cfg=self.base/'JianyingPro/User Data/Config/globalSetting'
+            desk.save(cfg,f'currentCustomDraftPath={self.base}/不存在')
+            with self.assertRaises(ValueError):jianying.draft_root()
+            desk.save(cfg,f'currentCustomDraftPath={self.base}')
+            self.assertEqual(jianying.draft_root(),self.base.resolve())
+        self.assertTrue(edit.connects(dict(chain=True,in_frame=0)))
+        self.assertFalse(edit.connects(dict(chain=True,in_frame=1)))
+        self.assertFalse(edit.connects(dict(cut=True)))
 
     def test_workflow(self):
         app = self.app

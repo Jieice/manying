@@ -2,6 +2,7 @@ import json
 import os
 import re
 import wave
+import tempfile
 import numpy as np
 import subprocess as sp
 from pathlib import Path
@@ -82,7 +83,7 @@ def dialogue_window(audio):
     return max(0,int(active[0])-3),min(count,int(active[-1])+1+4)
 
 
-def sound(job,shot,num,preview,frames,first=0,take=None,*,audio_root=None):
+def sound(job,shot,num,preview,frames,first=0,take=None,*,audio_root=None,stems=None):
     size=frames*(RATE//24)
     pcm=np.zeros((size,2),dtype=np.float32)
     native=shot.get('voice')=='对白' and not preview
@@ -98,6 +99,7 @@ def sound(job,shot,num,preview,frames,first=0,take=None,*,audio_root=None):
         fade=np.linspace(0,1,int(0.13*RATE))[:,None]
         pcm[:len(fade)]*=fade
         pcm[-len(fade):]*=fade[::-1]
+    if stems is not None:stems['原声' if native else '环境声']=pcm.copy()
     if native:
         # 时间点跟随原声文件，而不是成片画幅。二采保留原声，因此可以共用校时。
         pair=None
@@ -131,12 +133,41 @@ def sound(job,shot,num,preview,frames,first=0,take=None,*,audio_root=None):
     if offset<0:raise ValueError('配音起点不能为负数。')
     gain=min(0.1/max(1e-6,float(np.sqrt(np.mean(voice**2)))),0.88/np.max(np.abs(voice)))
     pcm[offset:offset+len(voice)]+=voice*gain
+    if stems is not None:stems['外配']=pcm-stems['环境声']
     end=min(size/RATE-0.08,(offset+len(voice))/RATE+0.16)
     return pcm,offset/RATE,end
 
 
-def assemble(job,preview=False,note=print,*,output=None,keep_audio=False,output_size=(960,544),source_hd=None):
-    dest=output or job
+def connects(shot):
+    return shot.get('chain') and not shot.get('in_frame')
+
+
+def picture_filters(shots,geometry,preview,folder,size,args,scratch):
+    from join_frames import bridge
+    filters=[]
+    index=len(shots)
+    for i,shot in enumerate(shots):
+        first,frames=clip_range(shot)
+        if preview:first=0
+        graph=f'[{i}:v]{geometry}setsar=1,fps=24,trim=start_frame={first}:end_frame={first+frames},setpts=PTS-STARTPTS,format=yuv420p'
+        if not preview and connects(shot):
+            checkpoint()
+            path=scratch/f'{i}.yuv'
+            bridge(folder/f'{i:02}.mp4',folder/f'{i+1:02}.mp4',sum(clip_range(shots[i-1]))-1,size,geometry,path)
+            color=json.loads(run([PROBE,'-v','error','-select_streams','v:0','-of','json','-show_entries','stream=color_space,color_range',folder/f'{i:02}.mp4'],folder))['streams'][0]
+            for key,flag in [('color_space','-colorspace'),('color_range','-color_range')]:
+                if key in color:args.extend([flag,color[key]])
+            args+=['-f','rawvideo','-pixel_format','yuv420p','-video_size',f'{size[0]}x{size[1]}','-framerate','24','-i',path]
+            filters.append(graph+f'[raw{i}]')
+            graph=f"[raw{i}][{index}:v]blend=all_expr=B:enable='lt(t,0.25)'"
+            index+=1
+        filters.append(graph+f'[v{i+1}]')
+    return filters,index
+
+
+def assemble(job,preview=False,note=print,*,output=None,keep_audio=False,output_size=(960,544),source_hd=None,draft=None):
+    dest=draft.folder if draft else output or job
+    videos=(output or job)/'视频'
     if output and preview:raise ValueError('高分版只用于动态成片。')
     # 高分镜头按原始尺寸剪辑，禁止降采样或将低分素材直接拉伸交付。
     geometry='' if output else 'scale=640:352:force_original_aspect_ratio=increase:flags=lanczos,crop=640:352,'
@@ -146,35 +177,34 @@ def assemble(job,preview=False,note=print,*,output=None,keep_audio=False,output_
     plan=check_plan(read(job/'分镜.json'))
     args=[FF,'-hide_banner','-v','error','-y','-nostdin']
     tracks=[]
-    filters=[]
     total=0
     captions=[]
     edits=[]
     ass=HEADER
     name='预演' if preview else '成片'
     note(f'制作{name}，匹配声音、镜头与字幕')
-    takes=prepare(job,plan,note)
+    takes=prepare(job,plan,note,cache_only=bool(draft))
     for idx,shot in enumerate(plan['shots'],1):
         checkpoint()
         num=f'{idx:02}'
         line=re.sub(r'\s+',' ',shot['line']).strip()
         first,frames=clip_range(shot)
-        source_start=0 if preview else first
         dur=frames/24
-        vi=idx-1
         if preview:
             args+=['-loop','1','-framerate','24','-t',str(dur),'-i',job/'首帧'/f'{num}.png']
         else:
-            path=dest/'视频'/f'{num}.mp4'
+            path=videos/f'{num}.mp4'
             if not path.is_file():
                 raise ValueError(f'第 {num} 镜未生成视频，请先生成动态成片。')
             args+=['-i',path]
-        filters.append(f'[{vi}:v]{geometry}setsar=1,fps=24,trim=start_frame={source_start}:end_frame={source_start+frames},setpts=PTS-STARTPTS,format=yuv420p[v{idx}]')
-        pcm,offset,end=sound(job,shot,num,preview,frames,first,takes.get(num),audio_root=source_hd or (job if keep_audio else dest))
+        stems={} if draft else None
+        pcm,offset,end=sound(job,shot,num,preview,frames,first,takes.get(num),audio_root=source_hd or (job if keep_audio else videos.parent),stems=stems)
         effects=job/'指定音效'/f'{num}.wav'
         if effects.is_file():
             fx=samples(effects,job)[:len(pcm)]
             pcm[:len(fx)]+=fx
+            if draft:stems['音效']=fx
+        if draft:draft.stems.append(stems)
         tracks.append(pcm)
         start=total/24
         if offset is None:line=''
@@ -203,21 +233,33 @@ def assemble(job,preview=False,note=print,*,output=None,keep_audio=False,output_
         if not len(track_music):raise ValueError('指定配乐为空。')
         gain=min(.80/max(1e-6,float(np.max(np.abs(track_music)))),.075/max(1e-6,float(np.sqrt(np.mean(track_music**2)))))
         pos=0
-        for pcm,shot in zip(tracks,plan['shots']):
+        for i,(pcm,shot) in enumerate(zip(tracks,plan['shots'])):
             portion=track_music[pos:pos+len(pcm)]
-            pcm[:len(portion)]+=portion*gain*(1 if shot.get('voice')==QUIET else .38)
+            music=portion*gain*(1 if shot.get('voice')==QUIET else .38)
+            pcm[:len(portion)]+=music
+            if draft:draft.stems[i]['配乐']=music
             pos+=len(pcm)
     track=dest/(name+'混音.wav')
     with wave.open(str(track),'wb') as out:
         out.setparams((2,2,RATE,0,'NONE','not compressed'))
         for pcm in tracks:
             out.writeframes((np.clip(pcm,-0.95,0.95)*32767).astype('<i2').tobytes())
+    with tempfile.TemporaryDirectory(dir=dest) as scratch:
+        filters,index=picture_filters(plan['shots'],geometry,preview,videos,output_size if output else (640,352),args,Path(scratch))
+        if draft:
+            draft.video(args,filters,edits,total)
+            return
+        encode(args,track,filters,edits,subs,captions,total,index,dest,name,job,output,output_size)
+    note(f'{name}已输出，共 {total/24:.2f} 秒，{total} 帧')
+
+
+def encode(args,track,filters,edits,subs,captions,total,index,dest,name,job,output,output_size):
     args+=['-i',track]
     inputs=''.join(f'[v{i}]' for i in range(1,len(edits)+1))
     subfilter=f',ass={subs}.ass' if captions else ''
     filters.extend([f'{inputs}concat=n={len(edits)}:v=1:a=0[vis]',
                     f'[vis]fade=in:0:5,fade=out:{total-12}:12{subfilter}[out]',
-                    f'[{len(edits)}:a]afade=t=out:st={total/24-0.3}:d=0.3[mix]'])
+                    f'[{index}:a]afade=t=out:st={total/24-0.3}:d=0.3[mix]'])
     save(dest/'剪辑.txt',';\n'.join(filters))
     tmp=dest/(name+'.partial.mp4')
     run(args+['-filter_complex_script','剪辑.txt','-map','[out]','-map','[mix]','-c:v','libx264','-crf','17','-r','24','-pix_fmt','yuv420p','-c:a','aac','-ar','48000','-b:a','192k','-movflags','+faststart','-t',str(total/24),tmp],dest)
@@ -226,4 +268,3 @@ def assemble(job,preview=False,note=print,*,output=None,keep_audio=False,output_
         raise ValueError(f'导出音画长度校验失败，{streams}')
     if output and (streams[0]['width'],streams[0]['height'])!=output_size:raise ValueError(f'高分版尺寸校验失败，预期 {output_size}')
     tmp.replace(dest/(name+'.mp4'))
-    note(f'{name}已输出，共 {total/24:.2f} 秒，{total} 帧')

@@ -103,7 +103,7 @@ def export_cuts(job,plan):
             (out/f'接拍_{num:02}.png').write_bytes(cut_image(job/'视频',plan['shots'][num-2],num))
 
 
-def work(job,mode,n=2,notify=print,look='经典二维',speaker=None):
+def work(job,mode,n=2,notify=print,look='经典二维',speaker=None,*,draft_root=None):
     if not job.is_dir() or not job.resolve().is_relative_to(JOBS.resolve()) or job.resolve()==JOBS.resolve():
         raise ValueError('请选择本地漫剧作品目录，漫影原工程只作输入。')
     def note(msg):
@@ -115,21 +115,24 @@ def work(job,mode,n=2,notify=print,look='经典二维',speaker=None):
     if hasattr(notify,'live'):note.live=notify.live
     with single_job():
         if not (job/'分镜.json').is_file():
-            if mode=='mix':
+            if mode in ('mix','draft'):
                 raise ValueError('请先生成动态视频。')
             storyboard(job,(job/'原文.txt').read_text('utf-8-sig'),n,note,look,speaker)
         plan=check_plan(read(job/'分镜.json'))
         note(f'已读取分镜，共 {len(plan["shots"])} 镜')
-        canvas(job)
+        if mode!='draft':canvas(job)
         if mode in ('preview','movie'):
             render(job,'首帧',note,lambda:gallery(job,'首帧制作中'))
             assemble(job,True,note)
         if mode=='movie':
             render(job,'视频',note,lambda:gallery(job,'动态镜头生成中'))
         checkpoint()
-        if mode=='mix':
+        if mode in ('mix','draft'):
             render(job,'首帧',note,verify_only=True)
             render(job,'视频',note,verify_only=True)
+        if mode=='draft':
+            import jianying
+            return jianying.export(job,draft_root or jianying.draft_root(),note)
         if mode in ('movie','mix'):
             assemble(job,False,note)
             export_cuts(job,plan)
