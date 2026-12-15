@@ -158,7 +158,7 @@ class Desk:
         expand=btn(f,'更多工具与样片 ▾',lambda:switch(self.text if more.winfo_manager() else more),lock=False)
         def extra_row(pady=0):
             f=tk.Frame(more,bg=PAPER);f.pack(fill='x',pady=pady);return f
-        f=extra_row();btn(f,'日常创作',lambda:Daily(self));btn(f,'工作流文件',lambda:self.open('漫影画布'),lock=False)
+        f=extra_row();btn(f,'小说工作台',self.novel_books);btn(f,'日常创作',lambda:Daily(self));btn(f,'工作流文件',lambda:self.open('漫影画布'),lock=False)
         if LIB.is_dir():btn(f,'素材目录',lambda:os.startfile(str(LIB)),lock=False)
         if (ROOT/'验收/试音/配音对照.wav').is_file():btn(f,'配音对照',lambda:os.startfile(str(ROOT/'验收/试音/配音对照.wav')),lock=False)
         samples=[(label,JOBS/name) for label,name in [('查看示例','归航'),('日常样片','落叶'),('国漫样片','听雨三镜版'),('对白样片','你的新帽子')] if (JOBS/name/'原文.txt').is_file()]
@@ -332,11 +332,19 @@ class Desk:
         if path:
             try:
                 text=source_text(Path(path))
-                if not self.clear():return
-                self.text.insert('1.0',text);self.story_title=f'{Path(path).name}    /    {len(text)} 字，可删减后生成';self.show_input()
-                self.refresh_workflow()
-                if self.home.visible():self.home.novel()
+                self.import_text(text,Path(path).name)
             except Exception as e:messagebox.showerror('读取失败',str(e))
+
+    def import_text(self,text,title):
+        if not self.clear():return False
+        self.text.insert('1.0',text);self.story_title=f'{title}    /    {len(text)} 字，可删减后生成';self.show_input()
+        self.refresh_workflow()
+        if self.home.visible():self.home.novel()
+        return True
+
+    def novel_books(self):
+        from novel_picker import NovelPicker
+        if not self.busy:return NovelPicker(self,JOBS)
 
     def chapter(self):
         if not PROJECTS.is_dir():return self.load()

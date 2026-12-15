@@ -28,6 +28,11 @@ def prepare(data,story,brief,count):
     materials={k:v['text'] for k,v in data.get('materials',{}).items()}
     info=dict(故事=story,导演要求=brief,角色=roles,场景=data['scene'],素材=materials,直拍=data['direct'],画风=data['look'],
               镜数=count or f'按情节自动决定，短场景宜少，最少{max(1,len(quotes))}镜，最多24镜',台词={i:q[1:-1] for i,q in enumerate(quotes,1)})
+    if data.get('novel'):
+        source=data['novel']
+        info['改编提示']='人物资料只帮助理解表演，按原文顺序展现变化。本章登记可能发生在片段之后，不可提前演出。仅用角色编号，禁止把姓名、别名或档案标记当成外貌或道具。'
+        for role in source['roles']:
+            roles[role['slot']]['人物资料']={k:role[k] for k in ('档案','别名','章前','本章登记') if k in role}
     return info,quotes
 
 

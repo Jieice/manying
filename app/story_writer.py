@@ -225,6 +225,7 @@ class Writer:
         for i in range(2):options.add_command(label='指定说话人 '+str(i+1),command=lambda k=i:self.insert_cue('说话人：'+self.names[k].get()))
         foot=tk.Frame(w,bg=paper,padx=16,pady=10);foot.pack(side='bottom',fill='x')
         self.director={}
+        self.novel=None
         self.direct_btn=tk.Button(foot,text='导演编排',command=self.direct,bg='#d9ebe7',fg='#08615d',relief='flat',padx=15,pady=7)
         self.direct_btn.pack(side='right',padx=8)
         self.go=tk.Button(foot,text='创建分镜',command=self.commit,bg='#086e69',fg='white',relief='flat',padx=17,pady=7);self.go.pack(side='right')
@@ -345,9 +346,14 @@ class Writer:
         if home.visible() and home.page=='drafts':home.drafts()
 
     def data(self):
-        return dict(director=self.director.copy(),title=self.title.get().strip(),look=self.look.get(),direct=self.mode.current()==1,paths=self.paths[:],
+        data=dict(director=self.director.copy(),title=self.title.get().strip(),look=self.look.get(),direct=self.mode.current()==1,paths=self.paths[:],
                     names=[v.get().strip() for v in self.names],descs=[v.get().strip() for v in self.descs],scene=self.scene.get().strip(),
                     script=self.text.get('1.0','end-1c').strip(),views=[v.copy() for v in self.views],clean_ref=self.clean.get(),pace=self.pace.get(),motion=self.motion.get(),materials=self.materials.copy())
+
+        if self.novel:
+            roles=[dict(role) for role in self.novel['roles'] if data['names'][role['slot']]==role['name']]
+            data['novel']=dict(self.novel,roles=roles)
+        return data
 
     def restore(self,data=None):
         local=data is not None
@@ -374,6 +380,7 @@ class Writer:
         for kind in ('场景','道具'):
             item=data.get('materials',{}).get(kind)
             if item:self.bind_material(kind,dict(item,path=image_path(item.get('path'),kind)))
+        self.novel=data.get('novel')
         self.scene.set(data['scene']);self.text.insert('1.0',data['script']);self.motion.set(data['motion'])
         self.clean.set(data.get('clean_ref',True))
         self.pace.set(data.get('pace',False))
@@ -392,9 +399,11 @@ class Writer:
             raise ValueError('素材图缺失，请先编辑素材。')
         detail=' '.join(card['detail'].splitlines())
         if kind=='人物':
-            role=name.split('·')[0]
+            binding=self.novel_role(index)
+            role=binding['name'] if binding else name.split('·')[0]
             if not NAME.fullmatch(role):raise ValueError('请先编辑人物名，可用「名字·造型」。')
             if not self.choose(index,path):return False
+            if binding:binding['card']=card['id']
             self.names[index].set(role);self.descs[index].set(detail)
             self.views[index]={k:str(v) for k,v in views.items()}
             if views:self.mode.current(0);self.review_mode()
@@ -413,10 +422,16 @@ class Writer:
     def remove_material(self,kind):
         self.materials.pop(kind,None);self.chips[kind].grid_remove();self.refresh()
 
+    def novel_role(self,i):
+        if self.novel:
+            return next((r for r in self.novel['roles'] if r['slot']==i and r['name']==self.names[i].get().strip()),None)
+
     def choose(self,i,path):
         try:
             pic=ImageTk.PhotoImage(photo(path,'compose' if self.mode.current()==0 else 'direct').resize((95,54),Image.Resampling.LANCZOS)) if path else None
         except Exception as e:messagebox.showerror('检查图片',str(e),parent=self.win);return
+        role=self.novel_role(i)
+        if role:role.pop('card',None)
         self.views[i]={}
         self.paths[i]=str(path) if path else '';self.thumbs[i].configure(image=pic or '',width=95 if pic else 9);self.thumbs[i].image=pic
         self.picks[i].set(Path(path).name if path else '从基准图库选择')
@@ -537,6 +552,8 @@ class Writer:
             self.tip.set(f'{len(entries)} 镜，约 {secs:.1f} 秒。'+hint);self.go.config(state='normal')
         except ValueError as e:
             self.tip.set(str(e))
+            if self.novel and not data['script']:
+                self.tip.set('小说已保存在草稿里。点「导演编排」查看原文和安排镜头。')
             name=data['names'][0] or '图1'
             p.insert('end','可以这样写\n','head')
             p.insert('end',f'@{name} 看向窗外，说：“雨停了。”\n@{name} 收起伞，朝门口走去。\n\n')
@@ -552,6 +569,7 @@ class Writer:
             self.tip.set('点第一行的「选图」，选一张人物图就能试写。')
             return
         if (any(self.paths) or self.materials or self.text.get('1.0','end-1c').strip()) and not messagebox.askyesno('试写示例','用示例替换当前输入？已保存的作品不变。',parent=self.win):return
+        self.novel=None
         for kind in list(self.materials):self.remove_material(kind)
         self.director={};self.director_draft=None;self.mode.current(1);self.look.set('日常可爱');self.title.set('你的新帽子');self.scene.set('');self.choose(1,None);self.choose(0,JOBS/'你的新帽子/日常参考/A.png')
         for e,t in zip(self.names+self.descs,['小橘','麻雀','橘色蘑菇头的小橘','头顶黄叶的灰麻雀']):e.set(t)

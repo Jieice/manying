@@ -28,6 +28,8 @@ def entries(jobs,archived=False):
             data=item.data
             text=data['script']
             title=data.get('title') or ('小说片段' if item.kind=='小说' else '未命名剧情')
+            if not text and data.get('novel'):
+                text=(data.get('director_draft') or data.get('director') or {}).get('story','')
             if not isinstance(title,str) or not isinstance(text,str):continue
             rows.append((path.stat().st_mtime_ns,path,item.kind,title,' '.join(text[:80].split())))
         except (OSError,ValueError,KeyError,TypeError,AttributeError):continue

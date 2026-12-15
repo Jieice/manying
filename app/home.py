@@ -405,8 +405,9 @@ class Home:
                 self.notice.config(text='请先复制小说里的文字，再点粘贴。');return
             self.editor.insert('insert',text)
             self.editor.focus_set()
+        button(tools,'从小说工作台导入',d.novel_books,True).pack(side='left',padx=(0,6))
         button(tools,'粘贴文字',paste).pack(side='left')
-        for title,fn in [('打开小说文件',d.load),('从章节里选',d.chapter)]:
+        for title,fn in [('打开小说文件',d.load),('旧版漫影章节',d.chapter)]:
             button(tools,title,fn).pack(side='left',padx=6)
         foot=tk.Frame(area,bg=PAPER)
         foot.pack(fill='x',side='bottom',pady=(16,0))
